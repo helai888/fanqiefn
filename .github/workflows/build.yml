@@ -1,0 +1,47 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout Theos
+        uses: actions/checkout@v4
+        with:
+          repository: theos/theos
+          path: theos
+          submodules: recursive
+
+      - name: Prepare toolchain
+        run: |
+          brew install ldid dpkg
+          ln -sf "$(command -v ldid)" "$GITHUB_WORKSPACE/theos/bin/ldid"
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          SDK_VER="$(plutil -extract Version raw "$SDK_PATH/SDKSettings.plist")"
+          mkdir -p "$GITHUB_WORKSPACE/theos/sdks"
+          ln -sfn "$SDK_PATH" "$GITHUB_WORKSPACE/theos/sdks/iPhoneOS$SDK_VER.sdk"
+          echo "SDK: $SDK_PATH ($SDK_VER)"
+
+      - name: Unit tests
+        run: |
+          cc -std=c11 tests/metrics.c -o /tmp/fqicons-metrics && /tmp/fqicons-metrics
+          cc -std=c11 tests/navigation.c -o /tmp/fqicons-nav && /tmp/fqicons-nav
+          cc -std=c11 tests/shortcut.c -o /tmp/fqicons-shortcut && /tmp/fqicons-shortcut
+
+      - name: Build package
+        run: |
+          export THEOS="$GITHUB_WORKSPACE/theos"
+          make clean package FINALPACKAGE=1
+          ls -l packages/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fanqiefn-deb
+          path: packages/*.deb
+          if-no-files-found: error
