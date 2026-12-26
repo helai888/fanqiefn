@@ -28,24 +28,23 @@ jobs:
           ln -sfn "$SDK_PATH" "$GITHUB_WORKSPACE/theos/sdks/iPhoneOS$SDK_VER.sdk"
           echo "SDK: $SDK_PATH ($SDK_VER)"
 
-      - name: Unit tests
-        run: |
-          set -e
-          for source in tests/*.c; do
-            bin="/tmp/fqgi-$(basename "$source" .c)"
-            cc -std=c11 -Wall -Wextra -Werror "$source" -o "$bin"
-            "$bin"
-            echo "OK $source"
-          done
+      - name: check-ios.sh
+        run: sh check-ios.sh
 
-      - name: Build package
+      - name: Theos build
         run: |
           export THEOS="$GITHUB_WORKSPACE/theos"
-          make clean package FINALPACKAGE=1
-          ls -l packages/
+          make clean all
+          mkdir -p dist
+          dylib="$(find .theos/obj -name 'fanqiefn.dylib' -type f | head -1)"
+          echo "dylib: $dylib"
+          cp "$dylib" dist/fanqiefn.dylib
+          cp fanqiefn.plist dist/fanqiefn.plist
+          ls -l dist/
+          file dist/fanqiefn.dylib
 
       - uses: actions/upload-artifact@v4
         with:
-          name: fanqiefn-deb
-          path: packages/*.deb
+          name: fanqiefn-dev12-dylib
+          path: dist/
           if-no-files-found: error

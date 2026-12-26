@@ -21,7 +21,7 @@
 
 #import "IconPreferences.h"
 #ifdef FN_SOURCE_TARGET
-static NSString *const FGVersion = @"3.5.3.5-dev11.1";
+static NSString *const FGVersion = @"3.5.3.5-dev12";
 #else
 static NSString *const FGVersion = @"3.5.3.5";
 #endif
