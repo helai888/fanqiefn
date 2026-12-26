@@ -17,7 +17,14 @@
 - (NSString *)title;
 - (UIView *)tabBarButton;
 @end
-static char homeKey;
+static char homeKey,statusKey;
+NSString *FNHomeStatus(UIView *container){
+    return objc_getAssociatedObject(container,&statusKey)?:@"等待首页底栏刷新";
+}
+static BOOL recordStatus(UIView *container,NSString *text){
+    if(container)objc_setAssociatedObject(container,&statusKey,text,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return NO;
+}
 @class FNHomeHost;
 @interface FNHomeLens : UIView <FNLensHost>
 @property(nonatomic,weak) FNHomeHost *owner;
@@ -125,25 +132,25 @@ static UIControl *buttonAt(UIView<FNHomeSource> *bar,NSUInteger i){
 - (BOOL)refresh:(BOOL)native{
     UIView<FNHomeSource> *bar=self.container;
     NSArray *items=bar.items,*buttons=bar.tabBarButtons;
-    if(![items isKindOfClass:NSArray.class] || ![buttons isKindOfClass:NSArray.class] || items.count<2 || items.count>5)return NO;
-    for(UIView *child in bar.subviews)if([child isKindOfClass:FNNativeHomeTabBar.class] && child!=self.bridge.nativeBar)return NO;
+    if(![items isKindOfClass:NSArray.class] || ![buttons isKindOfClass:NSArray.class] || items.count<2 || items.count>5)return recordStatus(bar,@"标签列表无效或数量不在 2–5 项之间");
+    for(UIView *child in bar.subviews)if([child isKindOfClass:FNNativeHomeTabBar.class] && child!=self.bridge.nativeBar)return recordStatus(bar,@"已有其他原生底栏");
     long ids[5];
     NSMutableArray *types=[NSMutableArray array],*titles=[NSMutableArray array];
     for(NSUInteger i=0;i<items.count;i++){
         id model=items[i];
         UIControl *button=buttonAt(bar,i);
-        if(!button || [buttons indexOfObjectIdenticalTo:button]!=i || ![model respondsToSelector:@selector(type)] || ![model respondsToSelector:@selector(title)])return NO;
+        if(!button || [buttons indexOfObjectIdenticalTo:button]!=i || ![model respondsToSelector:@selector(type)] || ![model respondsToSelector:@selector(title)])return recordStatus(bar,@"按钮与标签不匹配，或按钮不支持点击转发");
         NSString *title=[(id<FNHomeItem>)model title];
-        if(![title isKindOfClass:NSString.class] || !title.length)return NO;
+        if(![title isKindOfClass:NSString.class] || !title.length)return recordStatus(bar,@"标签标题缺失");
         ids[i]=[(id<FNHomeItem>)model type];
         [types addObject:@(ids[i])];[titles addObject:title];
     }
-    if(!fnHostReady(ids,items.count,buttons.count,bar.selectIndex))return NO;
+    if(!fnHostReady(ids,items.count,buttons.count,bar.selectIndex))return recordStatus(bar,@"标签类型重复或选中位置无效");
     if(!native)return [self mountLens:types];
     FNNativeTabBarBridge *bridge=self.bridge;
     UITabBar *current=bridge.nativeBar;
     if(bridge && !fgUsableNative(current.window==bar.window && current.superview==bar,
-        current.hidden,current.alpha,current.userInteractionEnabled,current.bounds.size.width,current.bounds.size.height))return NO;
+        current.hidden,current.alpha,current.userInteractionEnabled,current.bounds.size.width,current.bounds.size.height))return recordStatus(bar,@"原生底栏不可见或不可交互");
     if(bridge && self.window==bar.window && bridge.nativeBar.superview==bar &&
        [bridge.types isEqualToArray:types] && [self.titles isEqualToArray:titles] &&
        bridge.originalOpacities.keyEnumerator.allObjects.count==buttons.count){
@@ -176,7 +183,7 @@ void FNHomeSelectionChanged(UIView *container){
     if(!host || host.updating || host.window!=container.window)return;
     host.updating=YES;
     @try {[host.bridge syncSelection];}
-    @catch(id exception){[host detach];}
+    @catch(id exception){[host detach];recordStatus(container,@"选择同步异常，已退出适配");}
     @finally {host.updating=NO;}
 }
 void FNUpdateHomeHost(UIView *container,BOOL native,BOOL classic){
@@ -185,6 +192,7 @@ void FNUpdateHomeHost(UIView *container,BOOL native,BOOL classic){
     if(host.updating)return;
     BOOL usable=(native || classic) && container.userInteractionEnabled && container.window && !container.hidden && container.bounds.size.width>0 && container.bounds.size.height>0 &&
         [container respondsToSelector:@selector(items)] && [container respondsToSelector:@selector(tabBarButtons)] && [container respondsToSelector:@selector(selectIndex)];
+    recordStatus(container,usable?@"底栏装配未完成":(native||classic)?@"底栏尚未就绪或接口不匹配":@"底栏适配已暂停");
     if(!host && !usable)return;
     if(!host){
         host=[FNHomeHost new];host.container=(id)container;
@@ -192,7 +200,10 @@ void FNUpdateHomeHost(UIView *container,BOOL native,BOOL classic){
     }
     host.updating=YES;
     BOOL mounted=NO;
-    @try {mounted=usable && [host refresh:native];}
+    @try {
+        mounted=usable && [host refresh:native];
+        if(mounted)recordStatus(container,native?@"原生底栏已挂载":@"经典镜片手势已挂载");
+    }
     @finally {
         @try {if(!mounted)[host detach];}
         @finally {

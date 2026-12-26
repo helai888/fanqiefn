@@ -8,7 +8,11 @@ typedef struct {
 } FGLaunchState;
 typedef enum { FGLaunchSkip, FGLaunchRetry, FGLaunchShow } FGLaunchAction;
 typedef enum { FGLaunchBackground, FGLaunchEditor, FGLaunchClose } FGLaunchEvent;
+#ifdef FN_SOURCE_TARGET
+enum { FGLaunchRetries = 29 };
+#else
 enum { FGLaunchRetries = 4, FGLaunchSeconds = 20 };
+#endif
 
 static inline unsigned fgQueueLaunch(FGLaunchState *s) {
     if(s->muted || s->shown || s->pending)return 0;

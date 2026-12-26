@@ -21,7 +21,7 @@
 
 #import "IconPreferences.h"
 #ifdef FN_SOURCE_TARGET
-static NSString *const FGVersion = @"3.5.3.5-dev12";
+static NSString *const FGVersion = @"3.5.3.5-dev13";
 #else
 static NSString *const FGVersion = @"3.5.3.5";
 #endif
@@ -423,17 +423,24 @@ static void drawBar(UIView *bar){
 + (void)rowEntry:(UIButton *)b {openEditor(b,b.tag==FGRowTagBase+FGRowPluginLink?@"设置列表":@"参数行");}
 + (void)preview:(UIButton *)b {openEditor(b,@"参数预览");}
 @end
+#ifdef FN_SOURCE_TARGET
+typedef enum { FGHostOff, FGHostClassic, FGHostNative } FGHostMode;
+static NSString *const nativeKey=@"local.fq.glassicons.dev.nativeHost";
+static NSString *const classicKey=@"local.fq.glassicons.dev.classicHost";
+static FGHostMode savedHostMode(void){
+    NSUserDefaults *store=NSUserDefaults.standardUserDefaults;
+    if([store boolForKey:nativeKey])return FGHostNative;
+    return [store boolForKey:classicKey]?FGHostClassic:FGHostOff;
+}
+#endif
 static void updateBar(UIView *bar){
     if(!bar)return;
     [CATransaction begin];[CATransaction setDisableActions:YES];
     @try {
 #ifdef FN_SOURCE_TARGET
         if(kind(bar,@"SSTabBar")){
-            BOOL enabled=visibleBar(bar) && modeOf(saved)!=FGOriginal &&
-                [NSUserDefaults.standardUserDefaults boolForKey:@"local.fq.glassicons.dev.nativeHost"];
-            BOOL classic=!enabled && visibleBar(bar) && modeOf(saved)!=FGOriginal &&
-                [NSUserDefaults.standardUserDefaults boolForKey:@"local.fq.glassicons.dev.classicHost"];
-            FNUpdateHomeHost(bar,enabled,classic);
+            FGHostMode mode=visibleBar(bar) && modeOf(saved)!=FGOriginal?savedHostMode():FGHostOff;
+            FNUpdateHomeHost(bar,mode==FGHostNative,mode==FGHostClassic);
         }
 #endif
         BOOL active=visibleBar(bar)&&hasGlass(bar);
@@ -1040,10 +1047,14 @@ static NSArray *catalog(void){
 @property(nonatomic,strong) NSMutableDictionary *draft;
 @property(nonatomic) NSInteger selected;
 @property(nonatomic,copy) NSString *status;
+#ifdef FN_SOURCE_TARGET
+@property(nonatomic) FGHostMode hostDraft;
+@property(nonatomic,copy) NSString *hostStatus;
+#endif
 @end
 @implementation FQGIPanel
 - (void)viewDidLoad {
-    [super viewDidLoad];self.title=@"导航图标";self.tableView.rowHeight=54;
+    [super viewDidLoad];self.title=@"𝒴𝓊ℳℯ𝓃ℊ · 导航图标";self.tableView.rowHeight=54;
     self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"取消" style:UIBarButtonItemStylePlain target:self action:@selector(cancel)];
     self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"完成" style:UIBarButtonItemStyleDone target:self action:@selector(save)];
 }
@@ -1053,8 +1064,21 @@ static NSArray *catalog(void){
     endLaunch(FGLaunchEditor);
 }
 - (void)cancel{[self.navigationController dismissViewControllerAnimated:YES completion:nil];}
+#ifdef FN_SOURCE_TARGET
+- (void)hostChanged:(UISegmentedControl *)ctl {
+    NSInteger i=ctl.selectedSegmentIndex;
+    if(i<FGHostOff || i>FGHostNative)return;
+    self.hostDraft=(FGHostMode)i;
+    [self.tableView reloadData];
+}
+#endif
 - (void)save {
     saved=fgSaveIcons(NSUserDefaults.standardUserDefaults,_draft);revision++;
+#ifdef FN_SOURCE_TARGET
+    NSUserDefaults *store=NSUserDefaults.standardUserDefaults;
+    [store setBool:self.hostDraft==FGHostNative forKey:nativeKey];
+    [store setBool:self.hostDraft==FGHostClassic forKey:classicKey];
+#endif
     for(UIView *bar in bars.allObjects)scheduleBar(bar);
     for(UIView *v in previews.allObjects)updateEntry(v);
     for(FQGISettingsEntry *entry in entries.allObjects)[entry refreshMode];
@@ -1114,11 +1138,29 @@ static NSArray *catalog(void){
     [self presentViewController:a animated:YES completion:nil];
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv{return 4;}
-- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s{return s==1?2:s==2?(NSInteger)_tabs.count:1;}
-- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s{return @[@"效果预览 · 点按或横滑切换",@"显示方式与图标大小",@"逐项设置",@""][s];}
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s{
+#ifdef FN_SOURCE_TARGET
+    if(s==1)return 3;
+#endif
+    return s==1?2:s==2?(NSInteger)_tabs.count:1;
+}
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s{
+#ifdef FN_SOURCE_TARGET
+    if(s==1)return @"显示方式、图标大小与底栏适配";
+#endif
+    return @[@"效果预览 · 点按或横滑切换",@"显示方式与图标大小",@"逐项设置",@""][s];}
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s{
     if(s==0)return _status;
+#ifdef FN_SOURCE_TARGET
+    if(s==1){
+        NSString *hint=self.hostDraft==FGHostOff?@"关闭仅停用底栏适配，保留图标配置。":
+            modeOf(_draft)==FGOriginal?@"「原样」会暂停底栏适配，已选模式将保留。":
+            self.hostDraft==FGHostClassic?@"经典镜片：双指横滑切换标签。":@"原生底栏：使用系统标签栏。";
+        return [NSString stringWithFormat:@"%@ 点「完成」保存。\n打开时：%@",hint,self.hostStatus];
+    }
+#else
     if(s==1)return @"原样沿用番茄净化的布局。图标按标签保存，换序后仍会跟随原标签。";
+#endif
     if(s==2)return @"每个标签可单独设置常态和选中图标。点右上角「完成」保存。";
     return nil;
 }
@@ -1144,6 +1186,9 @@ static NSArray *catalog(void){
         }return c;
     }
     if(s==1){if(!r)return segments(modes(),modeOf(_draft),self,@selector(modeChanged:),@"显示方式");
+#ifdef FN_SOURCE_TARGET
+        if(r==2)return segments(@[@"关闭",@"经典镜片",@"原生底栏"],self.hostDraft,self,@selector(hostChanged:),@"底栏适配");
+#endif
         return segments(@[@"小",@"标准",@"大"],sizeOf(_draft),self,@selector(sizeChanged:),@"图标大小");}
     if(s==2){
         NSDictionary *tab=_tabs[r];id v=imageChoice(_draft,tab,NO),on=imageChoice(_draft,tab,YES);
@@ -1173,17 +1218,30 @@ static void openEditor(UIView *source,NSString *origin){
     while(host.presentedViewController)host=host.presentedViewController;
     if(!host||host.isBeingDismissed||[host isKindOfClass:UIAlertController.class])return;
     NSArray *tabs=nil;UIView *observed=nil;
+#ifdef FN_SOURCE_TARGET
+    UIView *hostBar=nil;
+#endif
     for(UIView *bar in bars.allObjects){
         if(bar.window!=source.window || bar.hidden || bar.alpha<=.01)continue;
         BOOL obscured=NO;
         for(UIView *parent=bar.superview;parent;parent=parent.superview)
             if(parent.hidden || parent.alpha<=.01){obscured=YES;break;}
         if(obscured)continue;
+#ifdef FN_SOURCE_TARGET
+        if(kind(bar,@"SSTabBar"))hostBar=bar;
+#endif
         NSArray *found=readTabs(bar);if(!found.count)continue;
         if(!observed||nativeBar(bar)){observed=bar;tabs=found;}
     }
     tabs=tabs?:windowTabs(source.window);
     FQGIPanel *page=[[FQGIPanel alloc] initWithStyle:UITableViewStyleInsetGrouped];
+#ifdef FN_SOURCE_TARGET
+    page.hostDraft=savedHostMode();
+    if(nativeBar(observed) && kind(observed.superview,@"SSTabBar"))hostBar=observed.superview;
+    page.hostStatus=page.hostDraft==FGHostOff?@"底栏适配已关闭":
+        modeOf(saved)==FGOriginal?@"原样模式，适配已暂停":
+        hostBar?FNHomeStatus(hostBar):@"未看到首页底栏，请回首页再打开";
+#endif
     NSString *tabStatus;
     if(!tabs.count){
         NSMutableArray *presets=[NSMutableArray array];
@@ -1395,9 +1453,9 @@ static void endLaunch(FGLaunchEvent event){
     button.titleLabel.font=[UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
     button.titleLabel.adjustsFontSizeToFitWidth=YES;
     button.accessibilityIdentifier=@"FQGlassIcons.launch";
-    button.accessibilityLabel=[NSString stringWithFormat:@"打开导航图标设置，版本 %@",FGVersion];
+    button.accessibilityLabel=[NSString stringWithFormat:@"打开 YuMeng 导航图标设置，版本 %@",FGVersion];
     [button setImage:[UIImage systemImageNamed:@"square.grid.2x2.fill"] forState:UIControlStateNormal];
-    [button setTitle:[NSString stringWithFormat:@"  图标设置 · %@",FGVersion] forState:UIControlStateNormal];
+    [button setTitle:@"  𝒴𝓊ℳℯ𝓃ℊ · 图标设置" forState:UIControlStateNormal];
     [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
     [button addTarget:self action:@selector(open:) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:button];
@@ -1413,10 +1471,12 @@ static void endLaunch(FGLaunchEvent event){
         [card.widthAnchor constraintEqualToConstant:240], [card.heightAnchor constraintEqualToConstant:46],
         [card.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
         [card.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-86]]];
+#ifndef FN_SOURCE_TARGET
     __weak UIView *displayed=card;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,FGLaunchSeconds*NSEC_PER_SEC),dispatch_get_main_queue(),^{
         if(displayed && displayed==launchView){[displayed removeFromSuperview];launchView=nil;}
     });
+#endif
 }
 + (void)tryLaunch:(unsigned)ticket attempt:(unsigned)attempt {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1*NSEC_PER_SEC),dispatch_get_main_queue(),^{
@@ -1428,6 +1488,9 @@ static void endLaunch(FGLaunchEvent event){
     });
 }
 + (void)windowReady:(NSNotification *)note {
+#ifdef FN_SOURCE_TARGET
+    if(launchView && launchView.window!=foregroundWindow())endLaunch(FGLaunchBackground);
+#endif
     unsigned ticket=fgQueueLaunch(&launchState);
     if(ticket)[self tryLaunch:ticket attempt:0];
 }
