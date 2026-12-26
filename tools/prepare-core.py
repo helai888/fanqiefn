@@ -1,22 +1,15 @@
 #!/usr/bin/env python3
-"""Prepare the original fanqiefn core for the in-place wrapper package.
-
-The original package remains the source of the core binary and its image assets.
-This script only gives the core a distinct Mach-O install name so dyld can load it
-under the new fanqiefn wrapper.
-"""
+"""Copy the unmodified original module, its filter and settings images into layout/."""
 from __future__ import annotations
 
 import argparse
 import io
 import lzma
-import struct
+import plistlib
 import tarfile
 from pathlib import Path
 
-OLD_ID = b"@rpath/fanqiefn.dylib"
-CORE_ID = b"@rpath/fanqie3x.dylib"
-CORE_SUFFIX = "/Library/MobileSubstrate/DynamicLibraries/fanqiefn.dylib"
+LIBRARY = "/Library/MobileSubstrate/DynamicLibraries/"
 ASSET_SUFFIX = "/Library/Application Support/fanqiefn/SettingsIcons/"
 
 
@@ -68,47 +61,6 @@ def find_tar_file(tar: tarfile.TarFile, suffix: str) -> tuple[str, bytes]:
     raise FileNotFoundError(suffix)
 
 
-def patch_macho_id(blob: bytes) -> bytes:
-    """Patch LC_ID_DYLIB in every arm64 slice without changing command sizes."""
-    if len(OLD_ID) != len(CORE_ID):
-        raise AssertionError("Mach-O replacement must preserve string length")
-    if blob[:4] != b"\xca\xfe\xba\xbe":
-        raise ValueError("expected a fat Mach-O binary")
-
-    result = bytearray(blob)
-    slice_count = struct.unpack_from(">I", result, 4)[0]
-    patched = 0
-    for index in range(slice_count):
-        entry = 8 + index * 20
-        _, _, offset, size, _ = struct.unpack_from(">IIIII", result, entry)
-        magic = struct.unpack_from("<I", result, offset)[0]
-        if magic != 0xfeedfacf:
-            continue
-        _, _, _, _, command_count, _, _, _ = struct.unpack_from(
-            "<IIIIIIII", result, offset
-        )
-        command_pos = offset + 32
-        for _ in range(command_count):
-            command, command_size = struct.unpack_from("<II", result, command_pos)
-            if command == 0xD:  # LC_ID_DYLIB
-                name_offset = struct.unpack_from("<I", result, command_pos + 8)[0]
-                name_pos = command_pos + name_offset
-                end = result.find(b"\0", name_pos, command_pos + command_size)
-                if end < 0:
-                    raise ValueError("unterminated LC_ID_DYLIB name")
-                current = bytes(result[name_pos:end])
-                if current != OLD_ID:
-                    raise ValueError(f"unexpected install name: {current!r}")
-                result[name_pos:end] = CORE_ID
-                patched += 1
-            if command_size < 8:
-                raise ValueError("invalid Mach-O load command size")
-            command_pos += command_size
-    if patched != 2:
-        raise ValueError(f"expected two arm64 install names, patched {patched}")
-    return bytes(result)
-
-
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("deb", type=Path, help="original fanqiefn .deb")
@@ -120,38 +72,34 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    with args.deb.open("rb") as fh:
-        archive = data_tar(fh.read())
-    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tar:
-        core_name, core = find_tar_file(tar, CORE_SUFFIX)
-        assets = []
-        for member in tar.getmembers():
-            if member.isfile() and ASSET_SUFFIX in member.name:
-                stream = tar.extractfile(member)
-                if stream is not None:
-                    assets.append((member.name.split(ASSET_SUFFIX, 1)[1], stream.read()))
+    with tarfile.open(fileobj=io.BytesIO(data_tar(args.deb.read_bytes())), mode="r:") as tf:
+        _, core = find_tar_file(tf, LIBRARY + "fanqiefn.dylib")
+        _, config = find_tar_file(tf, LIBRARY + "fanqiefn.plist")
+        if plistlib.loads(config) != {"Filter": {"Bundles": ["com.dragon.read"]}}:
+            raise ValueError("unexpected original bundle filter")
+        assets = {}
+        for member in tf:
+            if not member.isfile() or ASSET_SUFFIX not in member.name:
+                continue
+            leaf = member.name.split(ASSET_SUFFIX, 1)[1]
+            if Path(leaf).name != leaf or not leaf.endswith((".png", ".svg")):
+                raise ValueError("invalid settings image name")
+            assets[leaf] = tf.extractfile(member).read()
+        if not assets:
+            raise ValueError("settings images missing")
 
-    out_core = (
-        args.project
-        / "layout"
-        / "Library"
-        / "MobileSubstrate"
-        / "DynamicLibraries"
-        / "fanqie3x.dylib"
-    )
-    out_core.parent.mkdir(parents=True, exist_ok=True)
-    out_core.write_bytes(patch_macho_id(core))
-
-    out_assets = args.project / "layout" / "Library" / "Application Support" / "fanqiefn" / "SettingsIcons"
-    out_assets.mkdir(parents=True, exist_ok=True)
-    for relative, payload in assets:
-        target = out_assets / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(payload)
-
-    print(f"core: {core_name} -> {out_core}")
-    print(f"assets: {len(assets)} -> {out_assets}")
-    print("The patched core must be code-signed by ldid during packaging.")
+    layout = args.project / "layout"
+    dest = layout / LIBRARY.strip("/")
+    if (dest / "fanqie3x.dylib").exists():
+        raise ValueError("legacy layout detected: use a clean 3.5.3.3 project")
+    dest.mkdir(parents=True, exist_ok=True)
+    (dest / "fanqiefn.dylib").write_bytes(core)
+    (dest / "fanqiefn.plist").write_bytes(config)
+    image_dir = layout / ASSET_SUFFIX.strip("/")
+    image_dir.mkdir(parents=True, exist_ok=True)
+    for name, payload in assets.items():
+        (image_dir / name).write_bytes(payload)
+    print(f"original module and filter: {dest}, {len(assets)} images")
     return 0
 
 

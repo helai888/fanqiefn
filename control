@@ -1,6 +1,6 @@
 Package: fanqiefn
 Name: 番茄净化 · 导航图标整合版
-Version: 3.5.3.2
+Version: 3.5.3.5
 Architecture: iphoneos-arm64
 Description: 在番茄净化原有液态玻璃功能中整合导航图标设置，保留原插件核心与设置资源。
 Maintainer: junhong

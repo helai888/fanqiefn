@@ -1,4 +1,4 @@
-// fanqiefn integrated entry: loads the original core and adds navigation-icon settings.
+// Navigation-icon module. Both UI modules have their own bundle-scoped plist.
 #ifndef FG_PORTABLE
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -7,37 +7,45 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <objc/runtime.h>
 #import <dispatch/dispatch.h>
-#import <dlfcn.h>
 #endif
 #import "Metrics.h"
+#import "LensRules.h"
+#import "IconState.h"
+#import "StabilityRules.h"
+#ifdef FN_SOURCE_TARGET
+#import "Original/FNIconHost.h"
+#import "Original/FNHomeHost.h"
+#endif
 #import "NavigationRules.h"
+#import "LaunchRules.h"
 
-static NSString *const FGKey = @"local.fq.glassicons.preferences.v1";
-static NSString *const FGVersion = @"3.5.3.2";
-static char kSurface,kQueued,kEntry,kGesture,kControllerEntry;
+#import "IconPreferences.h"
+#ifdef FN_SOURCE_TARGET
+static NSString *const FGVersion = @"3.5.3.5-dev11.1";
+#else
+static NSString *const FGVersion = @"3.5.3.5";
+#endif
+static BOOL sawSettingsPage,sawPluginLink,sawAdjustRow;
+static void endLaunch(FGLaunchEvent event);
+static UIViewController *frontController(UIWindow *window);
+static char kSurface,kQueued,kEntry,kGesture,kControllerEntry,kRowButton;
+static const NSInteger FGRowTagBase=0x464700;
 @class FQGISettingsEntry;
 static NSHashTable<UIView *> *bars, *previews;
 static NSHashTable<FQGISettingsEntry *> *entries;
 static NSDictionary *saved;
-static NSArray *lastTabs;
+static char kWindowTabs,kSelectedID;
+static NSArray *windowTabs(UIWindow *window){
+    return window?objc_getAssociatedObject(window,&kWindowTabs):nil;
+}
+static void rememberTabs(UIWindow *window,NSArray *tabs){
+    if(window && tabs.count && ![windowTabs(window) isEqual:tabs])
+        objc_setAssociatedObject(window,&kWindowTabs,tabs,OBJC_ASSOCIATION_COPY_NONATOMIC);
+}
 static NSUInteger revision;
 static void scheduleBar(UIView *bar);
 static void updateEntry(UIView *preview);
 static void openEditor(UIView *source,NSString *origin);
-
-// The integrated package keeps the original tweak as a private core dylib.
-// Loading it by a distinct install name preserves all original behavior while
-// letting this wrapper add the navigation-icon feature in the same package.
-static void loadOriginalPlugin(void){
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        void *handle=dlopen("@loader_path/fanqie3x.dylib",RTLD_NOW|RTLD_GLOBAL);
-        if(!handle){
-            const char *reason=dlerror();
-            NSLog(@"[fanqiefn] core load failed: %s",reason?reason:"unknown error");
-        }
-    });
-}
 
 // Dynamic calls are limited to the tab and settings UI. No plugin addresses, files or global UIKit swizzles.
 @protocol FQGIBarAPI <NSObject>
@@ -56,20 +64,6 @@ static void loadOriginalPlugin(void){
 static BOOL kind(id obj,NSString *name){Class c=NSClassFromString(name);return c && [obj isKindOfClass:c];}
 static BOOL nativeBar(UIView *bar){return kind(bar,@"FNNativeHomeTabBar");}
 static NSArray *modes(void){return @[@"原样",@"文字",@"图文",@"图标"];}
-static int option(NSDictionary *prefs,NSString *key,int count,int def){
-    id v=prefs[key]; return [v isKindOfClass:NSNumber.class]?fgOption([v integerValue],count,def):def;
-}
-static int modeOf(NSDictionary *prefs){return option(prefs,@"mode",4,FGBoth);}
-static int sizeOf(NSDictionary *prefs){return option(prefs,@"size",3,1);}
-static NSString *slot(NSDictionary *tab,BOOL on){return [tab[@"id"] stringByAppendingString:on?@".selected":@".normal"];}
-// A cold start may reach settings before the tab controller is on screen.
-// A named preset is a secondary lookup; concrete item IDs always win.
-static NSString *nameSlot(NSString *name,BOOL on){
-    return [NSString stringWithFormat:@"title.%@.%@",name,on?@"selected":@"normal"];
-}
-static id imageChoice(NSDictionary *prefs,NSDictionary *tab,BOOL on){
-    return prefs[slot(tab,on)]?:prefs[nameSlot(tab[@"title"],on)];
-}
 static NSString *defaultSymbol(NSString *title){
     if([title containsString:@"书架"]||[title containsString:@"收藏"])return @"books.vertical";
     if([title containsString:@"福利"]||[title containsString:@"金币"]||[title containsString:@"赚钱"])return @"gift";
@@ -89,22 +83,32 @@ static NSArray *readTabs(UIView *bar){
     if(![bar respondsToSelector:@selector(items)])return nil;
     BOOL native=nativeBar(bar);NSArray *items=[(id<FQGIBarAPI>)bar items];
     if(![items isKindOfClass:NSArray.class]||items.count<2||items.count>10)return nil;
-    NSMutableArray *tabs=[NSMutableArray array];NSMutableSet *seen=[NSMutableSet set];
+    NSMutableArray *tabs=[NSMutableArray array];NSCountedSet *counts=[NSCountedSet set];
     for(id<FQGIBarAPI> item in items){
         if(![item respondsToSelector:@selector(title)])return nil;
         NSString *name=[item title];if(![name isKindOfClass:NSString.class])name=@"";
         NSString *key;
-        if(native&&[item isKindOfClass:UITabBarItem.class])key=[NSString stringWithFormat:@"t%ld",(long)((UITabBarItem *)item).tag];
-        else if([item respondsToSelector:@selector(type)])key=[NSString stringWithFormat:@"t%d",[item type]];
+        if(native&&[item isKindOfClass:UITabBarItem.class])key=fgTypeKey(((UITabBarItem *)item).tag);
+        else if([item respondsToSelector:@selector(type)])key=fgTypeKey([item type]);
         else key=[@"title." stringByAppendingString:name];
-        if([seen containsObject:key])key=[key stringByAppendingString:name];
+        [counts addObject:key];
+        [tabs addObject:@{@"id":key,@"title":name}];
+    }
+    NSMutableSet *seen=[NSMutableSet set];
+    for(NSUInteger i=0;i<tabs.count;i++){
+        NSString *key=tabs[i][@"id"], *name=tabs[i][@"title"];
+        if([counts countForObject:key]>1){
+            if(!name.length)return nil;
+            key=[NSString stringWithFormat:@"%@:%@",key,name];
+        }
         if([seen containsObject:key])return nil;
-        [seen addObject:key];[tabs addObject:@{@"id":key,@"title":displayName(name,tabs.count)}];
+        [seen addObject:key];
+        tabs[i]=@{@"id":key,@"title":displayName(name,i)};
     }
     return [tabs copy];
 }
 static UIImage *symbol(NSString *s,BOOL on){
-    if(![s isKindOfClass:NSString.class]||!s.length||s.length>120)return nil;
+    if(![s isKindOfClass:NSString.class]||!s.length||s.length>FGMaxSymbolLength)return nil;
     UIImageSymbolConfiguration *config=[UIImageSymbolConfiguration configurationWithPointSize:22 weight:on?UIImageSymbolWeightSemibold:UIImageSymbolWeightRegular];
     return [UIImage systemImageNamed:s withConfiguration:config];
 }
@@ -112,7 +116,7 @@ static UIImage *art(NSDictionary *prefs,NSDictionary *tab,BOOL on){
     id normal=imageChoice(prefs,tab,NO), choice=on?imageChoice(prefs,tab,YES):normal;
     BOOL autoFill=on&&!choice;
     if(!choice)choice=normal;
-    if([choice isKindOfClass:NSData.class]&&[choice length]<=65536){
+    if([choice isKindOfClass:NSData.class]&&[choice length]<=FGMaxImageBytes){
         UIImage *u=[UIImage imageWithData:choice scale:3];if(u)return [u imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
     }
     NSString *name=[choice isKindOfClass:NSString.class]?choice:defaultSymbol(tab[@"title"]);
@@ -182,6 +186,7 @@ static UIImage *thumbnail(NSURL *url){
 // UIKit can draw a tab title without exposing a UILabel. In that case provide
 // images through the item's public properties, not a guessed view hierarchy.
 @interface FQGIImages : NSObject
+@property(nonatomic,copy) NSDictionary *identity;
 @property(nonatomic,strong) UIImage *normal,*selected,*applied,*appliedSelected;
 @property(nonatomic) NSUInteger version;
 @end
@@ -205,7 +210,8 @@ static void restoreItem(UITabBarItem *item,FQGIImages *m){
 static void installItemImages(UITabBarItem *item,NSDictionary *tab,NSMapTable *backups){
     FQGIImages *m=[backups objectForKey:item];
     if(!m){m=[FQGIImages new];m.normal=item.image;m.selected=item.selectedImage;[backups setObject:m forKey:item];}
-    if(m.version!=revision){
+    if(!fgReuseArtwork(m.version,revision,[m.identity isEqual:tab])){
+        m.identity=tab;
         m.applied=itemArtwork(tab,NO);m.appliedSelected=itemArtwork(tab,YES);m.version=revision;
     }
     if(m.applied&&![item.image isEqual:m.applied])item.image=m.applied;
@@ -238,10 +244,15 @@ static BOOL glassPlate(UIView *parent,BOOL allowSystem,int depth){
     }
     return NO;
 }
+static BOOL visibleBar(UIView *bar){
+    if(!bar.window)return NO;
+    for(UIView *v=bar;v;v=v.superview)if(v.hidden || v.alpha<=.01)return NO;
+    return YES;
+}
 static BOOL hasGlass(UIView *bar){
     if(nativeBar(bar))return YES;
     if(!kind(bar,@"SSTabBar"))return NO;
-    for(UIView *v in bar.subviews)if(nativeBar(v)&&!v.hidden)return NO;
+    for(UIView *v in bar.subviews)if(nativeBar(v)&&visibleBar(v))return NO;
     for(UIGestureRecognizer *r in bar.gestureRecognizers)if(kind(r.delegate,@"FNLegacyLensGestureHandler"))return YES;
     return glassPlate(bar,[bar respondsToSelector:NSSelectorFromString(@"fn_refreshHomeGlass:")],4);
 }
@@ -268,22 +279,46 @@ static void clean(UIView *bar){
     FQGISurface *s=objc_getAssociatedObject(bar,&kSurface);
     if(s){[s restore];objc_setAssociatedObject(bar,&kSurface,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
 }
+// UIKit can temporarily clear selectedItem while rebuilding a bar. Never reuse
+// a numeric index across different item orders or windows.
+static NSInteger resolveSelection(UIView *bar,NSArray *tabs,UIWindow *window){
+    NSInteger live=-1;
+    if(nativeBar(bar)){
+        UITabBar *tb=(UITabBar *)bar;
+        if(tb.selectedItem)live=[tb.items indexOfObjectIdenticalTo:tb.selectedItem];
+    }else if([bar respondsToSelector:@selector(selectIndex)]){
+        live=[(id<FQGIBarAPI>)bar selectIndex];
+    }
+    NSMutableArray *keys=[NSMutableArray array];
+    for(NSDictionary *tab in tabs)[keys addObject:tab[@"id"]];
+    NSString *cached=window?objc_getAssociatedObject(window,&kSelectedID):nil;
+    NSInteger index=fgResolveKeys(keys,live,cached);
+    // A missing ID in a new list must not reappear after a later reorder.
+    if(window && bar){
+        NSString *key=index>=0?keys[index]:nil;
+        if(![cached isEqual:key])objc_setAssociatedObject(window,&kSelectedID,key,OBJC_ASSOCIATION_COPY_NONATOMIC);
+    }
+    return index;
+}
 static void drawBar(UIView *bar){
     if(bar.hidden){clean(bar);return;}
     NSArray *tabs=readTabs(bar);if(!tabs.count){clean(bar);return;}
-    if(![lastTabs isEqual:tabs])lastTabs=tabs;
+    rememberTabs(bar.window,tabs);
+    NSInteger sel=resolveSelection(bar,tabs,bar.window);
     if(modeOf(saved)==FGOriginal){clean(bar);return;}
     BOOL native=nativeBar(bar);CGSize box=bar.bounds.size;
     NSArray *models=[(id<FQGIBarAPI>)bar items];if(models.count!=tabs.count){clean(bar);return;}
     if(box.width<120||box.height<24||box.height>box.width*.62){clean(bar);return;}
-    CGFloat unit=box.width/tabs.count;NSInteger sel=-1;
+    CGFloat unit=box.width/tabs.count;
     NSArray *buttons=nil;NSMutableArray *allLabels=[NSMutableArray array], *allImages=[NSMutableArray array];
+    NSCountedSet *titles=nil;
     if(native){
-        UITabBar *tb=(UITabBar *)bar;sel=[tb.items indexOfObjectIdenticalTo:tb.selectedItem];
-        findParts(tb,allLabels,allImages,14);
+        titles=[NSCountedSet set];
+        for(NSDictionary *tab in tabs)[titles addObject:tab[@"title"]];
+        findParts(bar,allLabels,allImages,14);
     }else{
         if(![bar respondsToSelector:@selector(tabBarButtons)]||![bar respondsToSelector:@selector(selectIndex)]){clean(bar);return;}
-        buttons=[(id<FQGIBarAPI>)bar tabBarButtons];sel=[(id<FQGIBarAPI>)bar selectIndex];
+        buttons=[(id<FQGIBarAPI>)bar tabBarButtons];
         if(![buttons isKindOfClass:NSArray.class])buttons=nil;
     }
     FQGISurface *s=objc_getAssociatedObject(bar,&kSurface);
@@ -295,7 +330,9 @@ static void drawBar(UIView *bar){
         CGRect r=CGRectZero;
         if(native){
             UITabBarItem *item=models[i];if(![item isKindOfClass:UITabBarItem.class])continue;
-            for(UILabel *lab in allLabels){
+            // UIKit owns ambiguous titles. Use each item's own image slot rather
+            // than hiding two controls and painting twice at the first label.
+            if([titles countForObject:title]==1)for(UILabel *lab in allLabels){
                 if(![lab.text isEqualToString:title])continue;
                 CGRect anchor=[lab convertRect:lab.bounds toView:bar];
                 if(!CGRectIntersectsRect(anchor,bar.bounds))continue;
@@ -348,7 +385,7 @@ static void drawBar(UIView *bar){
         if(r.size.height<22||r.size.width<18||r.size.width>unit*1.66)continue;
         CGFloat h=fgMin(r.size.height,56),w=fgMin(r.size.width,unit);
         if(!CGRectIntersectsRect(r,bar.bounds))continue;
-        [mute unionSet:parts];BOOL on=(NSInteger)i==sel;
+        [mute unionSet:parts];BOOL on=fgIconOn(i,sel);
         if(used>=s.glyphs.count){
             FQGIGlyph *g=[[FQGIGlyph alloc] initWithFrame:CGRectZero];g.clipsToBounds=YES;
             [s.glyphs addObject:g];[bar addSubview:g];
@@ -377,50 +414,98 @@ static void drawBar(UIView *bar){
 @interface FQGIShortcut : NSObject
 + (void)tap:(UITapGestureRecognizer *)r;
 + (void)entry:(UIButton *)b;
++ (void)rowEntry:(UIButton *)b;
 + (void)preview:(UIButton *)b;
 @end
 @implementation FQGIShortcut
 + (void)tap:(UITapGestureRecognizer *)r {if(hasGlass(r.view))openEditor(r.view,@"底栏手势");}
-+ (void)entry:(UIButton *)b {openEditor(b,@"分组页脚");}
++ (void)entry:(UIButton *)b {openEditor(b,@"液态玻璃分组");}
++ (void)rowEntry:(UIButton *)b {openEditor(b,b.tag==FGRowTagBase+FGRowPluginLink?@"设置列表":@"参数行");}
 + (void)preview:(UIButton *)b {openEditor(b,@"参数预览");}
 @end
 static void updateBar(UIView *bar){
     if(!bar)return;
     [CATransaction begin];[CATransaction setDisableActions:YES];
     @try {
-        BOOL active=bar.window&&hasGlass(bar);
+#ifdef FN_SOURCE_TARGET
+        if(kind(bar,@"SSTabBar")){
+            BOOL enabled=visibleBar(bar) && modeOf(saved)!=FGOriginal &&
+                [NSUserDefaults.standardUserDefaults boolForKey:@"local.fq.glassicons.dev.nativeHost"];
+            BOOL classic=!enabled && visibleBar(bar) && modeOf(saved)!=FGOriginal &&
+                [NSUserDefaults.standardUserDefaults boolForKey:@"local.fq.glassicons.dev.classicHost"];
+            FNUpdateHomeHost(bar,enabled,classic);
+        }
+#endif
+        BOOL active=visibleBar(bar)&&hasGlass(bar);
         UITapGestureRecognizer *r=objc_getAssociatedObject(bar,&kGesture);
         if(active&&!r){
             r=[[UITapGestureRecognizer alloc] initWithTarget:FQGIShortcut.class action:@selector(tap:)];
             r.numberOfTouchesRequired=2;r.cancelsTouchesInView=NO;r.delaysTouchesEnded=NO;
             [bar addGestureRecognizer:r];objc_setAssociatedObject(bar,&kGesture,r,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        if(!active&&bar.window&&!lastTabs.count){NSArray *initial=readTabs(bar);if(initial.count)lastTabs=initial;}
+        if(!active && visibleBar(bar) && !windowTabs(bar.window).count)rememberTabs(bar.window,readTabs(bar));
         if(!active&&r){[bar removeGestureRecognizer:r];objc_setAssociatedObject(bar,&kGesture,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
         if(active)drawBar(bar);else clean(bar);
-    } @catch(NSException *ex) {clean(bar);} @finally {[CATransaction commit];}
+    } @catch(NSException *ex) {
+#ifdef FN_SOURCE_TARGET
+        if(kind(bar,@"SSTabBar"))FNUpdateHomeHost(bar,NO,NO);
+        else if(nativeBar(bar) && kind(bar.superview,@"SSTabBar"))FNUpdateHomeHost(bar.superview,NO,NO);
+#endif
+        clean(bar);
+    } @finally {[CATransaction commit];}
 }
 static void scheduleBar(UIView *bar){
-    if(!bar||objc_getAssociatedObject(bar,&kQueued))return;
-    objc_setAssociatedObject(bar,&kQueued,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if(!bar)return;
+    int state=[objc_getAssociatedObject(bar,&kQueued) intValue];
+    int next=fgRequest(state);
+    if(next!=state)objc_setAssociatedObject(bar,&kQueued,@(next),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if(state!=FGIdle)return;
     __weak UIView *weak=bar;
     dispatch_async(dispatch_get_main_queue(),^{
-        UIView *b=weak;if(!b)return;[bars addObject:b];updateBar(b);
-        objc_setAssociatedObject(b,&kQueued,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        UIView *b=weak;if(!b)return;
+        @try {
+            [bars addObject:b];
+            objc_setAssociatedObject(b,&kQueued,@(FGDrawing),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            updateBar(b);
+            if([objc_getAssociatedObject(b,&kQueued) intValue]==FGDirty){
+                objc_setAssociatedObject(b,&kQueued,@(FGTrailing),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                updateBar(b);
+            }
+        } @finally {objc_setAssociatedObject(b,&kQueued,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
     });
+}
+
+// Direct path for the source-only target. Coalesce with layout and save notifications.
+void FNRenderIcons(UIView *bar){
+    if(!bar)return;
+    scheduleBar(bar);
+    if(!nativeBar(bar)){
+        for(UIView *child in bar.subviews)if(nativeBar(child))scheduleBar(child);
+    }
 }
 
 #pragma mark - Main settings page
 @protocol FQGISettingsAPI <NSObject>
 - (NSArray *)cellItemsArrs;
+- (NSArray *)rows;
+- (NSString *)titleStr;
+- (UILabel *)leftLabel;
 - (UITableView *)tableView;
 @end
+
+typedef CGFloat (*FGFooterHeight)(id,SEL,UITableView *,NSInteger);
+typedef UIView *(*FGFooterView)(id,SEL,UITableView *,NSInteger);
+static FGFooterHeight baseHeight;
+static FGFooterView baseFooter;
+static void schedulePageShortcut(UIViewController *vc);
 
 // Per-controller state, not a shared button on a window or on UINavigationBar.
 // Page identity and the optional section footer are deliberately independent.
 @interface FQGIPageState : NSObject
 @property(nonatomic,weak) UIViewController *owner;
 @property(nonatomic,weak) UITableView *headerTable, *matchedTable;
+@property(nonatomic,weak) UIView *footerView;
+@property(nonatomic) NSInteger glassSection;
 @property(nonatomic,strong) UIBarButtonItem *item;
 @property(nonatomic,strong) UIButton *button;
 @property(nonatomic) FGShortcutSite site;
@@ -439,7 +524,7 @@ static void scheduleBar(UIView *bar){
 static FQGIPageState *pageState(UIViewController *vc){
     FQGIPageState *state=objc_getAssociatedObject(vc,&kControllerEntry);
     if(!state){
-        state=[FQGIPageState new];state.owner=vc;
+        state=[FQGIPageState new];state.owner=vc;state.glassSection=-1;
         objc_setAssociatedObject(vc,&kControllerEntry,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     return state;
@@ -464,23 +549,124 @@ static UILabel *findLabel(UIView *root,NSString *text,int depth){
     return nil;
 }
 
+// The link on the app settings page is a *cell*, not a navigation title.
+// Recognize it independently of the plugin controller or section numbering.
+static FGRowRole roleForTitle(NSString *text){
+    if(![text isKindOfClass:NSString.class])return FGRowOther;
+    NSString *s=[text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return fgTitleRole(s.UTF8String);
+}
+static UILabel *rowLabel(UIView *root,int depth){
+    if(depth<=0 || root.hidden || root.alpha<.01 || [root isKindOfClass:UIButton.class])return nil;
+    if([root isKindOfClass:UILabel.class]){
+        UILabel *label=(UILabel *)root;
+        return roleForTitle(label.text)!=FGRowOther?label:nil;
+    }
+    for(UIView *child in root.subviews){
+        UILabel *found=rowLabel(child,depth-1);if(found)return found;
+    }
+    return nil;
+}
+static void removeRowButton(UITableViewCell *cell){
+    UIButton *old=objc_getAssociatedObject(cell,&kRowButton);
+    if(!old)return;
+    [old removeFromSuperview];
+    objc_setAssociatedObject(cell,&kRowButton,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+// The same action works even when the original plugin only supplies its own
+// custom bar or never requests a section footer. Do not change its tap target,
+// accessory view, row height, switch or reuse identifier.
+static FGRowRole syncRowButton(UITableViewCell *cell,FQGIPageState *state){
+    if(!cell)return FGRowOther;
+    id<FQGISettingsAPI> api=(id)cell;
+    UILabel *label=[api respondsToSelector:@selector(leftLabel)]?[api leftLabel]:nil;
+    if(![label isKindOfClass:UILabel.class] || label.hidden || ![label isDescendantOfView:cell] ||
+       roleForTitle(label.text)==FGRowOther)label=rowLabel(cell,9);
+    FGRowRole role=roleForTitle(label.text);
+    if(!label && [api respondsToSelector:@selector(titleStr)])role=roleForTitle([api titleStr]);
+    if(role==FGRowPluginLink)sawPluginLink=YES;
+    if(role==FGRowAdjust)sawAdjustRow=YES;
+    if(role!=FGRowPluginLink && role!=FGRowAdjust){
+        removeRowButton(cell);return role;
+    }
+    if(!state){
+        UIView *parent=cell.superview;
+        while(parent && ![parent isKindOfClass:UITableView.class])parent=parent.superview;
+        if(parent)state=objc_getAssociatedObject(((UITableView *)parent).dataSource,&kControllerEntry);
+    }
+    UIView *footer=state.footerView;
+    BOOL shown=footer.window && footer.window==cell.window && !footer.hidden && footer.alpha>.01 &&
+        CGRectGetHeight(footer.bounds)>=44 && CGRectIntersectsRect([footer convertRect:footer.bounds toView:cell.window],cell.window.bounds);
+    if(!fgNeedsRowButton(role,shown)){
+        removeRowButton(cell);return role;
+    }
+    CGRect bounds=cell.bounds;
+    CGFloat labelEnd=role==FGRowPluginLink?108:172;
+    CGFloat centerY=CGRectGetMidY(bounds);
+    if(label && !CGRectIsEmpty(label.bounds)){
+        CGRect r=[label convertRect:label.bounds toView:cell];
+        labelEnd=CGRectGetMinX(r)-CGRectGetMinX(bounds)+MIN(CGRectGetWidth(r),MAX(0,label.intrinsicContentSize.width));
+        centerY=CGRectGetMidY(r);
+    }
+    CGFloat width=fgRowButtonWidth(CGRectGetWidth(bounds),labelEnd);
+    if(!width || CGRectGetHeight(bounds)<36){removeRowButton(cell);return role;}
+    UIButton *button=objc_getAssociatedObject(cell,&kRowButton);
+    if(!button){
+        button=[UIButton buttonWithType:UIButtonTypeSystem];
+        [button setTitle:@"图标" forState:UIControlStateNormal];
+        button.titleLabel.font=[UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+        button.tintColor=[UIColor colorWithRed:.94 green:.32 blue:.075 alpha:1];
+        button.accessibilityLabel=@"导航图标设置";
+        button.accessibilityIdentifier=@"FQGlassIcons.row";
+        [button addTarget:FQGIShortcut.class action:@selector(rowEntry:) forControlEvents:UIControlEventTouchUpInside];
+        objc_setAssociatedObject(cell,&kRowButton,button,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    // Do not use a small tag: the host may use viewWithTag: to locate its own views.
+    button.tag=FGRowTagBase+role;
+    CGFloat h=MIN(44,CGRectGetHeight(bounds));
+    CGFloat y=MAX(CGRectGetMinY(bounds),MIN(centerY-h/2,CGRectGetMaxY(bounds)-h));
+    place(button,CGRectMake(CGRectGetMaxX(bounds)-56-width,y,width,h));
+    if(button.superview!=cell)[cell addSubview:button];
+    else if(cell.subviews.lastObject!=button)[cell bringSubviewToFront:button];
+    return role;
+}
+
 static BOOL isPluginPage(FQGIPageState *state,UILabel *customTitle,UITableView *table){
     UIViewController *vc=state.owner;
     BOOL title=customTitle!=nil || titleEquals(vc.title,@"番茄净化") ||
         titleEquals(vc.navigationItem.title,@"番茄净化") || findLabel(vc.navigationItem.titleView,@"番茄净化",5)!=nil;
-    // Remember a verified pair only for this table. Scrolling one of its rows
-    // off screen (e.g. when adding a header) must not remove the shortcut.
-    if(table && state.matchedTable==table)return YES;
+    if(!table)return title;
+    if(state.matchedTable && state.matchedTable!=table){
+        state.matchedTable=nil;state.footerView=nil;state.sectionMatched=NO;
+    }
+    if(!state.matchedTable)state.glassSection=-1;
     NSInteger toggle=-1,adjust=-1;
-    if(!title){
-        for(UITableViewCell *cell in table.visibleCells){
-            NSIndexPath *index=[table indexPathForCell:cell];if(!index)continue;
-            if(findLabel(cell,@"启用液态玻璃",6))toggle=index.section;
-            if(findLabel(cell,@"液态玻璃参数调节",6))adjust=index.section;
-            if(fgPluginPage(0,toggle,adjust)){state.matchedTable=table;break;}
+    // Always inspect visible rows, including on pages where the title matched.
+    // Only use a pair from this table, in one section, in this layout pass.
+    for(UITableViewCell *cell in table.visibleCells){
+        FGRowRole role=syncRowButton(cell,state);
+        if(role==FGRowPluginLink && state.matchedTable==table){
+            // A reused table now shows the host settings, not the plugin page.
+            state.matchedTable=nil;state.glassSection=-1;state.sectionMatched=NO;
+        }
+        if(role!=FGRowSwitch && role!=FGRowAdjust)continue;
+        NSIndexPath *index=[table indexPathForCell:cell];if(!index)continue;
+        if(role==FGRowSwitch)toggle=index.section;
+        else adjust=index.section;
+    }
+    if(fgConfirmSection(toggle,adjust,state.glassSection)){
+        state.matchedTable=table;state.glassSection=adjust;
+        // Height can be queried before the cells even exist. Requery only
+        // the confirmed group once, after cell construction, never in a delegate.
+        if(!state.sectionMatched && state.footerCalled && baseHeight && baseFooter &&
+           table.dataSource==(id)vc && table.delegate==(id)vc && !table.hasUncommittedUpdates &&
+           adjust<table.numberOfSections){
+            [UIView performWithoutAnimation:^{
+                [table reloadSections:[NSIndexSet indexSetWithIndex:adjust] withRowAnimation:UITableViewRowAnimationNone];
+            }];
         }
     }
-    return fgPluginPage(title,toggle,adjust);
+    return fgPluginPage(title,toggle,adjust) || state.matchedTable==table;
 }
 
 // Use the actual title's location on custom bars. Avoid a scrolling root,
@@ -583,6 +769,7 @@ static void schedulePageShortcut(UIViewController *vc){
 @interface FQGISettingsEntry : UIView
 @property(nonatomic,strong) UIButton *button;
 @property(nonatomic,strong) UILabel *nameLabel, *modeLabel;
+@property(nonatomic,weak) UIViewController *owner;
 @property(nonatomic,strong) UIImageView *grid, *chevron;
 - (void)refreshMode;
 @end
@@ -612,6 +799,10 @@ static void schedulePageShortcut(UIViewController *vc){
         [self refreshMode];[entries addObject:self];
     }return self;
 }
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if(self.owner)schedulePageShortcut(self.owner);
+}
 - (void)refreshMode {
     _modeLabel.text=modes()[modeOf(saved)];_button.accessibilityValue=_modeLabel.text;
 }
@@ -626,10 +817,6 @@ static void schedulePageShortcut(UIViewController *vc){
 }
 @end
 
-typedef CGFloat (*FGFooterHeight)(id,SEL,UITableView *,NSInteger);
-typedef UIView *(*FGFooterView)(id,SEL,UITableView *,NSInteger);
-static FGFooterHeight baseHeight;
-static FGFooterView baseFooter;
 static NSString *footerStatus(UIViewController *owner){
     FQGIPageState *state=objc_getAssociatedObject(owner,&kControllerEntry);
     if(!state)return nil;
@@ -638,39 +825,45 @@ static NSString *footerStatus(UIViewController *owner){
     if(state.sectionMatched)return @"分组已匹配";
     return state.footerCalled?@"分组未匹配":@"页脚未回调";
 }
-static BOOL isGlassSection(id<FQGISettingsAPI> owner,NSInteger section){
-    if(!baseHeight||!baseFooter||section<0||![owner respondsToSelector:@selector(cellItemsArrs)])return NO;
+static FGRowRole modelRole(id value){
+    if(kind(value,@"SSSettingRow") && [value respondsToSelector:@selector(titleStr)])
+        value=[(id<FQGISettingsAPI>)value titleStr];
+    if([value isKindOfClass:NSString.class]){
+        FGRowRole named=roleForTitle(value);if(named!=FGRowOther)return named;
+        if(![value isEqualToString:[@([value integerValue]) stringValue]])return FGRowOther;
+    }else if(![value isKindOfClass:NSNumber.class])return FGRowOther;
+    return fgModelRow([value integerValue]);
+}
+static BOOL isGlassSection(id<FQGISettingsAPI> owner,UITableView *table,NSInteger section){
+    if(!baseHeight || !baseFooter || !table || section<0)return NO;
+    FQGIPageState *state=objc_getAssociatedObject(owner,&kControllerEntry);
+    if(state.matchedTable==table && state.glassSection==section)return YES;
+    if(![owner respondsToSelector:@selector(cellItemsArrs)])return NO;
     NSArray *sections=[owner cellItemsArrs];
-    if(![sections isKindOfClass:NSArray.class]||(NSUInteger)section>=sections.count)return NO;
-    NSArray *rows=sections[section];
-    if(![rows isKindOfClass:NSArray.class])return NO;
+    if(![sections isKindOfClass:NSArray.class] || (NSUInteger)section>=sections.count)return NO;
+    id group=sections[section];
+    if(kind(group,@"SSSettingSection") && [group respondsToSelector:@selector(rows)])
+        group=[(id<FQGISettingsAPI>)group rows];
+    if(![group isKindOfClass:NSArray.class])return NO;
     BOOL heading=NO,toggle=NO,adjust=NO;
-    for(id v in rows){
-        if([v isKindOfClass:NSString.class]){
-            heading|=titleEquals(v,@"液态玻璃");
-            toggle|=titleEquals(v,@"启用液态玻璃");
-            adjust|=titleEquals(v,@"液态玻璃参数调节");
-            // Accept IDs stored as decimal strings, but not strings with trailing text.
-            if(![v isEqualToString:[@( [v integerValue] ) stringValue]])continue;
-        }else if(![v isKindOfClass:NSNumber.class])continue;
-        switch([v integerValue]){
-            case FGGlassHeading:heading=YES;break;
-            case FGGlassSwitch:toggle=YES;break;
-            case FGGlassAdjust:adjust=YES;break;
-        }
+    for(id value in (NSArray *)group){
+        FGRowRole role=modelRole(value);
+        heading|=role==FGRowHeading;toggle|=role==FGRowSwitch;adjust|=role==FGRowAdjust;
     }
     return fgGlassSection(heading,toggle,adjust);
 }
 static CGFloat glassHeight(id owner,SEL sel,UITableView *tv,NSInteger section){
     FQGIPageState *state=pageState(owner);state.footerCalled=YES;
-    if(isGlassSection(owner,section)){state.sectionMatched=YES;return 58;}
+    if(isGlassSection(owner,tv,section)){state.sectionMatched=YES;return 58;}
     return baseHeight(owner,sel,tv,section);
 }
 static UIView *glassFooter(id owner,SEL sel,UITableView *tv,NSInteger section){
     FQGIPageState *state=pageState(owner);state.footerCalled=YES;
-    if(isGlassSection(owner,section)){
+    if(isGlassSection(owner,tv,section)){
         state.sectionMatched=YES;state.footerCreated=YES;
-        return [[FQGISettingsEntry alloc] initWithFrame:CGRectMake(0,0,tv.bounds.size.width,58)];
+        FQGISettingsEntry *view=[[FQGISettingsEntry alloc] initWithFrame:CGRectMake(0,0,tv.bounds.size.width,58)];
+        view.owner=owner;state.footerView=view;
+        return view;
     }
     return baseFooter(owner,sel,tv,section);
 }
@@ -719,14 +912,14 @@ static NSArray *catalog(void){
 @property(nonatomic,strong) NSMutableDictionary *draft;
 @property(nonatomic,copy) NSDictionary *tab;
 @property(nonatomic) BOOL on, busy;
+@property(nonatomic) NSUInteger importTicket;
 @end
 @implementation FQGIChooser
 - (void)viewDidLoad {[super viewDidLoad];self.title=[_tab[@"title"] stringByAppendingString:@"图标"];self.tableView.rowHeight=54;}
 - (NSString *)currentKey{return slot(_tab,_on);}
 - (void)setChoice:(id)value {
-    if(value)_draft[self.currentKey]=value;
+    if(value)fgSetIcon(_draft,self.currentKey,value);
     else {[_draft removeObjectForKey:self.currentKey];[_draft removeObjectForKey:nameSlot(_tab[@"title"],_on)];}
-    if(value&&modeOf(_draft)<FGBoth)_draft[@"mode"]=@(FGBoth);
     [self.tableView reloadData];
 }
 - (void)stateChanged:(UISegmentedControl *)control {_on=control.selectedSegmentIndex==1;[self.tableView reloadData];}
@@ -743,28 +936,42 @@ static NSArray *catalog(void){
         else dispatch_after(dispatch_time(DISPATCH_TIME_NOW,350000000),dispatch_get_main_queue(),^{note(self,@"未找到这个符号",@"请检查拼写，或从下方图标中选择。");});
     }]];[self presentViewController:a animated:YES completion:nil];
 }
-- (void)receive:(NSData *)data key:(NSString *)key {
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    if(!self.navigationController || self.isMovingFromParentViewController || self.navigationController.isBeingDismissed){
+        _importTicket++;_busy=NO;self.tableView.userInteractionEnabled=YES;
+    }
+}
+- (void)receive:(NSData *)data key:(NSString *)key ticket:(NSUInteger)ticket {
+    BOOL visible=self.navigationController.topViewController==self && !self.navigationController.isBeingDismissed;
+    if(!fgFreshImport(ticket,_importTicket,_busy,visible)){
+        if(ticket==_importTicket){_busy=NO;self.tableView.userInteractionEnabled=YES;}
+        return;
+    }
     _busy=NO;self.tableView.userInteractionEnabled=YES;
-    if(data.length>0&&data.length<=65536){_draft[key]=data;if(modeOf(_draft)<FGBoth)_draft[@"mode"]=@(FGBoth);[self.tableView reloadData];}
+    if(fgChoiceLength(data.length,1)){fgSetIcon(_draft,key,data);[self.tableView reloadData];}
     else note(self,@"图片读取失败",@"请选择可在本机打开的 PNG、JPEG 或 HEIC 图片。");
 }
-- (void)startImport {self.busy=YES;self.tableView.userInteractionEnabled=NO;}
+- (NSUInteger)startImport {
+    self.busy=YES;self.tableView.userInteractionEnabled=NO;return ++_importTicket;
+}
 - (void)picker:(PHPickerViewController *)picker didFinishPicking:(NSArray<PHPickerResult *> *)results {
     NSItemProvider *provider=results.firstObject.itemProvider;NSString *key=self.currentKey;
     [picker dismissViewControllerAnimated:YES completion:^{
-        if(!provider)return;[self startImport];
+        if(!provider || self.navigationController.topViewController!=self)return;
+        NSUInteger ticket=[self startImport];
         [provider loadFileRepresentationForTypeIdentifier:@"public.image" completionHandler:^(NSURL *url,NSError *err){
             @autoreleasepool {UIImage *image=thumbnail(url);NSData *png=image?UIImagePNGRepresentation(image):nil;
-                dispatch_async(dispatch_get_main_queue(),^{[self receive:png key:key];});}
+                dispatch_async(dispatch_get_main_queue(),^{[self receive:png key:key ticket:ticket];});}
         }];
     }];
 }
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    NSURL *url=urls.firstObject;if(!url)return;NSString *key=self.currentKey;[self startImport];
+    NSURL *url=urls.firstObject;if(!url)return;NSString *key=self.currentKey;NSUInteger ticket=[self startImport];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         @autoreleasepool {BOOL access=[url startAccessingSecurityScopedResource];UIImage *image=thumbnail(url);
             if(access)[url stopAccessingSecurityScopedResource];NSData *png=image?UIImagePNGRepresentation(image):nil;
-            dispatch_async(dispatch_get_main_queue(),^{[self receive:png key:key];});}
+            dispatch_async(dispatch_get_main_queue(),^{[self receive:png key:key ticket:ticket];});}
     });
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv{return 4;}
@@ -815,6 +1022,19 @@ static NSArray *catalog(void){
 }
 @end
 
+@interface FQGILensStrip : UIStackView
+@property(nonatomic) NSInteger originIndex;
+@end
+@implementation FQGILensStrip
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gesture {
+    if([gesture isKindOfClass:UIPanGestureRecognizer.class]){
+        CGPoint d=[(UIPanGestureRecognizer *)gesture translationInView:self];
+        if(!fgLensHorizontal(d.x,d.y))return NO;
+    }
+    return [super gestureRecognizerShouldBegin:gesture];
+}
+@end
+
 @interface FQGIPanel : UITableViewController
 @property(nonatomic,copy) NSArray *tabs;
 @property(nonatomic,strong) NSMutableDictionary *draft;
@@ -828,10 +1048,13 @@ static NSArray *catalog(void){
     self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"完成" style:UIBarButtonItemStyleDone target:self action:@selector(save)];
 }
 - (void)viewWillAppear:(BOOL)animated{[super viewWillAppear:animated];[self.tableView reloadData];}
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    endLaunch(FGLaunchEditor);
+}
 - (void)cancel{[self.navigationController dismissViewControllerAnimated:YES completion:nil];}
 - (void)save {
-    saved=[_draft copy];revision++;
-    [NSUserDefaults.standardUserDefaults setObject:saved forKey:FGKey];
+    saved=fgSaveIcons(NSUserDefaults.standardUserDefaults,_draft);revision++;
     for(UIView *bar in bars.allObjects)scheduleBar(bar);
     for(UIView *v in previews.allObjects)updateEntry(v);
     for(FQGISettingsEntry *entry in entries.allObjects)[entry refreshMode];
@@ -839,7 +1062,51 @@ static NSArray *catalog(void){
 }
 - (void)modeChanged:(UISegmentedControl *)ctl {_draft[@"mode"]=@(ctl.selectedSegmentIndex);[self.tableView reloadData];}
 - (void)sizeChanged:(UISegmentedControl *)ctl {_draft[@"size"]=@(ctl.selectedSegmentIndex);[self.tableView reloadData];}
-- (void)previewAt:(UIButton *)b {_selected=b.tag;[self.tableView reloadData];}
+- (void)showIndex:(NSInteger)index inStrip:(FQGILensStrip *)line {
+    if(index==_selected || index<0 || (NSUInteger)index>=_tabs.count || line.arrangedSubviews.count!=_tabs.count)return;
+    NSInteger previous=_selected;
+    _selected=index;
+    for(UIView *button in line.arrangedSubviews){
+        if(button.tag!=previous && button.tag!=index)continue;
+        BOOL on=fgIconOn(button.tag,index);
+        button.backgroundColor=on?[UIColor.systemBlueColor colorWithAlphaComponent:.12]:UIColor.clearColor;
+        if(on)button.accessibilityTraits|=UIAccessibilityTraitSelected;
+        else button.accessibilityTraits&=~UIAccessibilityTraitSelected;
+        for(UIView *part in button.subviews)if([part isKindOfClass:FQGIGlyph.class])
+            [(FQGIGlyph *)part configure:_tabs[button.tag] prefs:_draft on:on
+                color:on?UIColor.systemBlueColor:UIColor.labelColor font:14 live:NO];
+    }
+}
+- (void)previewAt:(UIButton *)b {
+    if([b.superview isKindOfClass:FQGILensStrip.class])
+        [self showIndex:b.tag inStrip:(FQGILensStrip *)b.superview];
+}
+- (void)panPreview:(UIPanGestureRecognizer *)pan {
+    FQGILensStrip *line=(FQGILensStrip *)pan.view;
+    switch(pan.state){
+        case UIGestureRecognizerStateBegan: line.originIndex=_selected;break;
+        case UIGestureRecognizerStateChanged:
+        case UIGestureRecognizerStateEnded: break;
+        case UIGestureRecognizerStateCancelled: [self showIndex:line.originIndex inStrip:line];return;
+        default:return;
+    }
+    BOOL rtl=line.effectiveUserInterfaceLayoutDirection==UIUserInterfaceLayoutDirectionRightToLeft;
+    CGFloat x=[pan locationInView:line].x-CGRectGetMinX(line.bounds);
+    int count=(int)_tabs.count;
+    if(count<2 || count>10)return;
+    FGLensSlot slots[10]={0};
+    BOOL measured=NO;
+    for(UIView *button in line.arrangedSubviews){
+        NSInteger i=button.tag;
+        if(i<0 || i>=count || button.hidden || button.bounds.size.width<=0)continue;
+        CGRect frame=[button convertRect:button.bounds toView:line];
+        slots[i]=(FGLensSlot){CGRectGetMinX(frame)-CGRectGetMinX(line.bounds),CGRectGetWidth(frame)};
+        measured=YES;
+    }
+    int index=measured?fgMeasuredIndex(slots,count,x,(int)_selected):
+        fgLensIndex(CGRectGetWidth(line.bounds),count,x,rtl,(int)_selected);
+    [self showIndex:index inStrip:line];
+}
 - (void)reset {
     UIAlertController *a=[UIAlertController alertControllerWithTitle:@"恢复默认图标？" message:@"清空所有自定义图标并恢复图文模式。点完成后保存。" preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
@@ -848,7 +1115,7 @@ static NSArray *catalog(void){
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv{return 4;}
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s{return s==1?2:s==2?(NSInteger)_tabs.count:1;}
-- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s{return @[@"效果预览 · 点按切换",@"显示方式与图标大小",@"逐项设置",@""][s];}
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s{return @[@"效果预览 · 点按或横滑切换",@"显示方式与图标大小",@"逐项设置",@""][s];}
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s{
     if(s==0)return _status;
     if(s==1)return @"原样沿用番茄净化的布局。图标按标签保存，换序后仍会跟随原标签。";
@@ -861,10 +1128,14 @@ static NSArray *catalog(void){
     if(s==0){
         UITableViewCell *c=row(nil,nil,nil);c.selectionStyle=UITableViewCellSelectionStyleNone;
         if(modeOf(_draft)==FGOriginal){c.textLabel.text=@"跟随插件原有样式";c.textLabel.textAlignment=NSTextAlignmentCenter;return c;}
-        UIStackView *line=[[UIStackView alloc] initWithFrame:CGRectZero];
+        FQGILensStrip *line=[[FQGILensStrip alloc] initWithFrame:CGRectZero];
+        UIPanGestureRecognizer *pan=[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(panPreview:)];
+        pan.maximumNumberOfTouches=1;
+        [line addGestureRecognizer:pan];
+        [tv.panGestureRecognizer requireGestureRecognizerToFail:pan];
         line.distribution=UIStackViewDistributionFillEqually;pin(line,c.contentView,8,10);
         for(NSUInteger i=0;i<_tabs.count;i++){
-            BOOL on=(NSInteger)i==_selected;UIButton *b=[UIButton buttonWithType:UIButtonTypeCustom];b.tag=i;b.accessibilityLabel=_tabs[i][@"title"];
+            BOOL on=fgIconOn(i,_selected);UIButton *b=[UIButton buttonWithType:UIButtonTypeCustom];b.tag=i;b.accessibilityLabel=_tabs[i][@"title"];
             b.frame=CGRectMake(0,0,52,56);b.layer.cornerRadius=22;b.clipsToBounds=YES;
             if(on){b.backgroundColor=[UIColor.systemBlueColor colorWithAlphaComponent:.12];b.accessibilityTraits|=UIAccessibilityTraitSelected;}
             [b addTarget:self action:@selector(previewAt:) forControlEvents:UIControlEventTouchUpInside];[line addArrangedSubview:b];
@@ -897,17 +1168,21 @@ static __weak UINavigationController *openNav;
 static void openEditor(UIView *source,NSString *origin){
     if(!source.window||openNav.presentingViewController)return;
     UIResponder *p=source;while(p&&![p isKindOfClass:UIViewController.class])p=p.nextResponder;
-    UIViewController *host=(UIViewController *)p?:source.window.rootViewController;
+    UIViewController *host=(UIViewController *)p?:frontController(source.window);
     NSString *footer=footerStatus(host);
     while(host.presentedViewController)host=host.presentedViewController;
     if(!host||host.isBeingDismissed||[host isKindOfClass:UIAlertController.class])return;
     NSArray *tabs=nil;UIView *observed=nil;
     for(UIView *bar in bars.allObjects){
-        if(bar.window!=source.window)continue;
+        if(bar.window!=source.window || bar.hidden || bar.alpha<=.01)continue;
+        BOOL obscured=NO;
+        for(UIView *parent=bar.superview;parent;parent=parent.superview)
+            if(parent.hidden || parent.alpha<=.01){obscured=YES;break;}
+        if(obscured)continue;
         NSArray *found=readTabs(bar);if(!found.count)continue;
         if(!observed||nativeBar(bar)){observed=bar;tabs=found;}
     }
-    tabs=tabs?:lastTabs;
+    tabs=tabs?:windowTabs(source.window);
     FQGIPanel *page=[[FQGIPanel alloc] initWithStyle:UITableViewStyleInsetGrouped];
     NSString *tabStatus;
     if(!tabs.count){
@@ -921,8 +1196,12 @@ static void openEditor(UIView *source,NSString *origin){
         tabStatus=[NSString stringWithFormat:@"%@ · 已识别 %ld 个标签",sourceName,(long)tabs.count];
     }
     NSString *entry=footer?[NSString stringWithFormat:@"%@ · %@",origin,footer]:origin;
-    page.status=[NSString stringWithFormat:@"%@ · %@\n%@",FGVersion,entry,tabStatus];
+    NSString *settingsStatus=sawAdjustRow?@"已识别参数行":sawPluginLink?@"已识别番茄净化行":
+        sawSettingsPage?@"收到设置页回调，尚未识别目标行":@"尚未收到设置页回调";
+    page.status=[NSString stringWithFormat:@"%@ · %@\n%@\n%@",FGVersion,entry,settingsStatus,tabStatus];
     page.tabs=tabs;page.draft=[saved mutableCopy];
+    NSInteger selected=resolveSelection(observed,tabs,source.window);
+    page.selected=selected<0?0:selected;
     UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:page];
     nav.modalPresentationStyle=UIModalPresentationPageSheet;openNav=nav;
     [host presentViewController:nav animated:YES completion:nil];
@@ -957,16 +1236,29 @@ static void (*hostAppeared)(id,SEL,BOOL);
 static void (*settingsAppeared)(id,SEL,BOOL);
 static FGVoid settingsLayout;
 static UITableViewCell *(*settingsCell)(id,SEL,UITableView *,NSIndexPath *);
+// This second path handles the real 7.5.1 settings cells independently of
+// who owns the table or supplies the original plugin's controller callbacks.
+static FGVoid rowLayout,rowMoved,rowReuse;
+static void rowDidLayout(UITableViewCell *cell,SEL sel){
+    rowLayout(cell,sel);if(cell.window)syncRowButton(cell,nil);
+}
+static void rowDidMove(UITableViewCell *cell,SEL sel){
+    rowMoved(cell,sel);
+    if(cell.window)syncRowButton(cell,nil);else removeRowButton(cell);
+}
+static void rowWillReuse(UITableViewCell *cell,SEL sel){
+    removeRowButton(cell);rowReuse(cell,sel);
+}
 static UITableViewCell *settingsDidBuildCell(UIViewController *vc,SEL sel,UITableView *table,NSIndexPath *path){
     UITableViewCell *cell=settingsCell(vc,sel,table,path);
-    // A custom page can reveal its glass rows only after scrolling. Defer
-    // visibleCells until cell creation is finished; never reload or edit a cell.
-    if(table.window && pageState(vc).site==FGNoShortcut &&
-       (findLabel(cell,@"启用液态玻璃",6) || findLabel(cell,@"液态玻璃参数调节",6)))schedulePageShortcut(vc);
+    FQGIPageState *state=pageState(vc);
+    FGRowRole role=syncRowButton(cell,state);
+    if(role==FGRowPluginLink || role==FGRowSwitch || role==FGRowAdjust)schedulePageShortcut(vc);
     return cell;
 }
 static void settingsDidAppear(UIViewController *vc,SEL sel,BOOL animated){
     settingsAppeared(vc,sel,animated);
+    sawSettingsPage=YES;
     schedulePageShortcut(vc);
 }
 static void settingsWillLayout(UIViewController *vc,SEL sel){
@@ -975,7 +1267,12 @@ static void settingsWillLayout(UIViewController *vc,SEL sel){
 }
 static void previewDidLayout(UIView *v,SEL s){previewLayout(v,s);updateEntry(v);}
 static void nativeDidLayout(UIView *v,SEL s){nativeLayout(v,s);scheduleBar(v);}
-static void nativeDidMove(UIView *v,SEL s){nativeMoved(v,s);scheduleBar(v);}
+static void nativeDidMove(UIView *v,SEL s){
+    nativeMoved(v,s);scheduleBar(v);
+#ifdef FN_SOURCE_TARGET
+    if(!v.window && kind(v.superview,@"SSTabBar"))scheduleBar(v.superview);
+#endif
+}
 static void updateHost(UIView *v){
     scheduleBar(v);
     for(UIView *child in v.subviews)if(nativeBar(child)&&!child.hidden)scheduleBar(child);
@@ -986,8 +1283,14 @@ static void tabControllerAppeared(id<FQGIBarAPI> vc,SEL sel,BOOL animated){
     UIView *bar=[vc customTabBar];if(kind(bar,@"SSTabBar"))updateHost(bar);
 }
 static void legacyDidLayout(UIView *v,SEL s){legacyLayout(v,s);updateHost(v);}
-static void changeIndex(UIView *v,SEL s,NSInteger i){legacyIndex(v,s,i);updateHost(v);}
-static void changeSelection(UIView *v,SEL s,id item,BOOL force){legacySelect(v,s,item,force);updateHost(v);}
+static void hostSelectionChanged(UIView *v){
+#ifdef FN_SOURCE_TARGET
+    FNHomeSelectionChanged(v);
+#endif
+    updateHost(v);
+}
+static void changeIndex(UIView *v,SEL s,NSInteger i){legacyIndex(v,s,i);hostSelectionChanged(v);}
+static void changeSelection(UIView *v,SEL s,id item,BOOL force){legacySelect(v,s,item,force);hostSelectionChanged(v);}
 static void bridgeDidRefresh(id<FQGIBarAPI> v,SEL s){bridgeRefresh(v,s);if([v respondsToSelector:@selector(nativeBar)])scheduleBar([v nativeBar]);}
 static void bridgeDidSync(id<FQGIBarAPI> v,SEL s){bridgeSync(v,s);if([v respondsToSelector:@selector(nativeBar)])scheduleBar([v nativeBar]);}
 static IMP fgConnect(NSString *cls,NSString *name,const char *args,IMP replacement){
@@ -1007,7 +1310,9 @@ static IMP fgConnect(NSString *cls,NSString *name,const char *args,IMP replaceme
 }
 #define FG_ATTACH(out,cls,sel,types,fn) do {if(!out)out=(__typeof__(out))fgConnect(@cls,@sel,types,(IMP)fn);}while(0)
 static void install(void){
-    // No dependency on cellItemsArrs, footer callbacks, or preview construction.
+    FG_ATTACH(rowLayout,"SSSettingTableViewCell","layoutSubviews","v",rowDidLayout);
+    FG_ATTACH(rowMoved,"SSSettingTableViewCell","didMoveToWindow","v",rowDidMove);
+    FG_ATTACH(rowReuse,"SSSettingTableViewCell","prepareForReuse","v",rowWillReuse);
     FG_ATTACH(settingsAppeared,"SSSettingViewController","viewDidAppear:","vB",settingsDidAppear);
     FG_ATTACH(settingsLayout,"SSSettingViewController","viewWillLayoutSubviews","v",settingsWillLayout);
     FG_ATTACH(settingsCell,"SSSettingViewController","tableView:cellForRowAtIndexPath:","@@@",settingsDidBuildCell);
@@ -1024,16 +1329,128 @@ static void install(void){
     FG_ATTACH(legacyIndex,"SSTabBar","setSelectIndex:","vq",changeIndex);
     FG_ATTACH(legacySelect,"SSTabBar","setSelectedItem:forceSyncAppearance:","v@B",changeSelection);
 }
-__attribute__((constructor)) static void boot(void){
-    loadOriginalPlugin();
-    dispatch_async(dispatch_get_main_queue(),^{
-        if(![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.dragon.read"])return;
-        bars=[NSHashTable weakObjectsHashTable];previews=[NSHashTable weakObjectsHashTable];entries=[NSHashTable weakObjectsHashTable];
-        saved=[NSUserDefaults.standardUserDefaults dictionaryForKey:FGKey]?:@{};revision=1;install();
-        NSLog(@"[FQGI] %@ 启动：页面=%d 布局=%d 行=%d 页脚=%d 预览=%d",FGVersion,
-              settingsAppeared!=NULL,settingsLayout!=NULL,settingsCell!=NULL,baseHeight && baseFooter,previewLayout!=NULL);
-        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note){
-            install();for(UIView *v in bars.allObjects)scheduleBar(v);
-        }];
+#pragma mark - Standalone foreground entry
+// Limited to the application's own normal key window. No changes to the system
+// window, no screen-wide gesture and no dependency on any settings table class.
+static FGLaunchState launchState;
+static __weak UIView *launchView;
+
+static UIViewController *frontController(UIWindow *window){
+    UIViewController *vc=window.rootViewController;
+    for(int depth=0;vc && depth<20;depth++){
+        UIViewController *next=vc.presentedViewController;
+        if(!next && [vc isKindOfClass:UINavigationController.class])
+            next=((UINavigationController *)vc).visibleViewController;
+        if(!next && [vc isKindOfClass:UITabBarController.class])
+            next=((UITabBarController *)vc).selectedViewController;
+        if(!next || next==vc)break;
+        vc=next;
+    }
+    if(vc.isBeingDismissed || vc.isBeingPresented || [vc isKindOfClass:UIAlertController.class] ||
+       [vc isKindOfClass:PHPickerViewController.class] || [vc isKindOfClass:UIDocumentPickerViewController.class])return nil;
+    return vc.viewIfLoaded.window==window?vc:nil;
+}
+static BOOL usableWindow(UIWindow *window){
+    return window.isKeyWindow && window.windowLevel==UIWindowLevelNormal && !window.hidden &&
+        window.alpha>.01 && CGRectGetWidth(window.bounds)>=260 && CGRectGetHeight(window.bounds)>=220 &&
+        frontController(window)!=nil;
+}
+static UIWindow *foregroundWindow(void){
+    UIApplication *app=UIApplication.sharedApplication;
+    if(app.applicationState!=UIApplicationStateActive)return nil;
+    for(UIScene *scene in app.connectedScenes){
+        if(![scene isKindOfClass:UIWindowScene.class] || scene.activationState!=UISceneActivationStateForegroundActive)continue;
+        UIWindow *window=((UIWindowScene *)scene).keyWindow;
+        if(usableWindow(window))return window;
+    }
+    UIWindow *legacy=app.keyWindow;
+    return !legacy.windowScene && usableWindow(legacy)?legacy:nil;
+}
+static void endLaunch(FGLaunchEvent event){
+    fgEndLaunch(&launchState,event);
+    [launchView removeFromSuperview];launchView=nil;
+}
+
+@interface FQGIForeground : NSObject
++ (void)fqgiStartUI;
+@end
+@implementation FQGIForeground
++ (void)load {
+    // Only enqueue work here; UIKit, observers and preferences run on main.
+    dispatch_async(dispatch_get_main_queue(),^{[FQGIForeground fqgiStartUI];});
+}
++ (void)open:(UIButton *)button {
+    if(button.window!=foregroundWindow())return;
+    openEditor(button,@"启动按钮");
+}
++ (void)close:(UIButton *)sender {endLaunch(FGLaunchClose);}
++ (void)showInWindow:(UIWindow *)window {
+    UIView *card=[[UIView alloc] initWithFrame:CGRectZero];
+    card.translatesAutoresizingMaskIntoConstraints=NO;
+    card.backgroundColor=[UIColor colorWithRed:.79 green:.255 blue:.035 alpha:1];
+    card.layer.cornerRadius=23;card.layer.shadowColor=UIColor.blackColor.CGColor;
+    card.layer.shadowOpacity=.17;card.layer.shadowOffset=CGSizeMake(0,3);card.layer.shadowRadius=8;
+    UIButton *button=[UIButton buttonWithType:UIButtonTypeSystem];
+    button.frame=CGRectMake(0,0,194,46);button.tintColor=UIColor.whiteColor;
+    button.titleLabel.font=[UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    button.titleLabel.adjustsFontSizeToFitWidth=YES;
+    button.accessibilityIdentifier=@"FQGlassIcons.launch";
+    button.accessibilityLabel=[NSString stringWithFormat:@"打开导航图标设置，版本 %@",FGVersion];
+    [button setImage:[UIImage systemImageNamed:@"square.grid.2x2.fill"] forState:UIControlStateNormal];
+    [button setTitle:[NSString stringWithFormat:@"  图标设置 · %@",FGVersion] forState:UIControlStateNormal];
+    [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    [button addTarget:self action:@selector(open:) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:button];
+    UIButton *close=[UIButton buttonWithType:UIButtonTypeSystem];
+    close.frame=CGRectMake(194,0,46,46);close.tintColor=UIColor.whiteColor;
+    close.accessibilityLabel=@"关闭提示，重启应用后恢复";
+    [close setImage:[UIImage systemImageNamed:@"xmark.circle.fill"] forState:UIControlStateNormal];
+    [close addTarget:self action:@selector(close:) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:close];
+    [window addSubview:card];launchView=card;
+    UILayoutGuide *safe=window.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [card.widthAnchor constraintEqualToConstant:240], [card.heightAnchor constraintEqualToConstant:46],
+        [card.centerXAnchor constraintEqualToAnchor:safe.centerXAnchor],
+        [card.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-86]]];
+    __weak UIView *displayed=card;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,FGLaunchSeconds*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+        if(displayed && displayed==launchView){[displayed removeFromSuperview];launchView=nil;}
     });
 }
++ (void)tryLaunch:(unsigned)ticket attempt:(unsigned)attempt {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+        UIWindow *window=foregroundWindow();
+        BOOL ready=window && !openNav.presentingViewController;
+        FGLaunchAction action=fgCheckLaunch(&launchState,ticket,attempt,ready);
+        if(action==FGLaunchRetry)[self tryLaunch:ticket attempt:attempt+1];
+        else if(action==FGLaunchShow)[self showInWindow:window];
+    });
+}
++ (void)windowReady:(NSNotification *)note {
+    unsigned ticket=fgQueueLaunch(&launchState);
+    if(ticket)[self tryLaunch:ticket attempt:0];
+}
++ (void)background:(NSNotification *)note {endLaunch(FGLaunchBackground);}
++ (void)active:(NSNotification *)note {
+    [self windowReady:note];
+    install();for(UIView *v in bars.allObjects)scheduleBar(v);
+}
++ (void)fqgiStartUI {
+    NSBundle *bundle=NSBundle.mainBundle;
+    if(![bundle.bundleIdentifier isEqualToString:@"com.dragon.read"])return;
+    // One owner for the whole app, even if a package is selected twice.
+    if(objc_getAssociatedObject(bundle,_cmd))return;
+    objc_setAssociatedObject(bundle,_cmd,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    bars=[NSHashTable weakObjectsHashTable];previews=[NSHashTable weakObjectsHashTable];entries=[NSHashTable weakObjectsHashTable];
+    saved=fgLoadIcons(NSUserDefaults.standardUserDefaults);revision=1;
+    NSNotificationCenter *center=NSNotificationCenter.defaultCenter;
+    [center addObserver:self selector:@selector(active:) name:UIApplicationDidBecomeActiveNotification object:nil];
+    [center addObserver:self selector:@selector(windowReady:) name:UISceneDidActivateNotification object:nil];
+    [center addObserver:self selector:@selector(windowReady:) name:UIWindowDidBecomeKeyNotification object:nil];
+    [center addObserver:self selector:@selector(background:) name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [self active:nil];
+    NSLog(@"[FQGI] %@ 启动：行按钮=%d 页面=%d 布局=%d 行=%d 页脚=%d 预览=%d",FGVersion,
+          rowLayout && rowMoved,settingsAppeared!=NULL,settingsLayout!=NULL,settingsCell!=NULL,baseHeight && baseFooter,previewLayout!=NULL);
+}
+@end

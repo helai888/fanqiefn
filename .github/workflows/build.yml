@@ -30,9 +30,13 @@ jobs:
 
       - name: Unit tests
         run: |
-          cc -std=c11 tests/metrics.c -o /tmp/fqicons-metrics && /tmp/fqicons-metrics
-          cc -std=c11 tests/navigation.c -o /tmp/fqicons-nav && /tmp/fqicons-nav
-          cc -std=c11 tests/shortcut.c -o /tmp/fqicons-shortcut && /tmp/fqicons-shortcut
+          set -e
+          for source in tests/*.c; do
+            bin="/tmp/fqgi-$(basename "$source" .c)"
+            cc -std=c11 -Wall -Wextra -Werror "$source" -o "$bin"
+            "$bin"
+            echo "OK $source"
+          done
 
       - name: Build package
         run: |
