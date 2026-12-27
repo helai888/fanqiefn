@@ -18,6 +18,10 @@ def visit(p):
     code=p.read_text()
     check(not re.search(r'FNIcon|FNRenderIcons|fnPublishIcon|IconState|FQGI|ConfirmRules|FNHomeHost|Icons\.m',code+p.name),p)
     check(re.findall(r'@implementation\s+(\w+)',code)==([p.stem] if p.suffix=='.m' else []),p)
+    # UIBarButtonItem's Objective-C selector includes BarButton; the shorter
+    # spelling is not an SDK API. This is a targeted guard, not SDK compilation.
+    check(not re.search(r'\binitWithSystemItem\s*:',code),
+          f'{p}: use initWithBarButtonSystemItem:primaryAction:')
     for dep in re.findall(r'^\s*#\s*(?:import|include)\s*"([^"]+)"',code,re.M):visit(p.parent/dep)
 for f in files:visit(root/f)
 extra={p for p in root.rglob('*') if p.suffix in ('.m','.h','.mm','.dylib') and '.theos' not in p.parts}-seen

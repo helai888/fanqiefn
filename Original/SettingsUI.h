@@ -54,7 +54,7 @@ static void fnShow(UIViewController *host,UIViewController *next){
     if(!host || host.presentedViewController)return;
     if(host.navigationController){[host.navigationController pushViewController:next animated:YES];return;}
     __weak UIViewController *weakPage=next;
-    next.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithSystemItem:UIBarButtonSystemItemDone primaryAction:[UIAction actionWithHandler:^(UIAction *a){
+    next.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone primaryAction:[UIAction actionWithHandler:^(UIAction *a){
         [weakPage dismissViewControllerAnimated:YES completion:nil];
     }]];
     [host presentViewController:[[UINavigationController alloc] initWithRootViewController:next] animated:YES completion:nil];
@@ -93,7 +93,7 @@ static UIViewController *fnParameters(UIViewController *main){
     fnSlider(stack,@"选中效果",v.selection,NO,view);
     [stack addArrangedSubview:fnLabel(@"拖动滑块预览效果。点完成保存，直接返回放弃本次调整。",UIFontTextStyleFootnote)];
     __weak UIViewController *weakMain=main,*weakPage=page;
-    page.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithSystemItem:UIBarButtonSystemItemDone primaryAction:[UIAction actionWithHandler:^(UIAction *a){
+    page.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone primaryAction:[UIAction actionWithHandler:^(UIAction *a){
         FNValues next=FNReadSettings();
         next.material=FNPreviewGetDraft(view,YES);
         next.selection=FNPreviewGetDraft(view,NO);
