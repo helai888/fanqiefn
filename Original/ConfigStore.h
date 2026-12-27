@@ -1,0 +1,97 @@
+#pragma once
+#import <Foundation/Foundation.h>
+#import <CoreFoundation/CoreFoundation.h>
+#import "ConfigRules.h"
+#import "NavigationChoices.h"
+#import "SettingsCatalog.h"
+#include <string.h>
+// Internal implementation shared with the Foundation regression test.
+static NSString *const FNStorageKey=@"fanqiefn.replica.settings.v1";
+static NSString *const FNFormat=@"fanqiefn.replica/v1";
+static NSDictionary *fnDictionary(FNValues v){
+    return @{@"enabled":(v.enabled ? @YES : @NO),@"material":@(v.material),@"selection":@(v.selection)};
+}
+static unsigned fnDecode(id obj,FNValues *patch){
+    if(![obj isKindOfClass:NSDictionary.class])return 0;
+    unsigned mask=0;
+    FNValues v=fnDefaults();
+    for(NSString *key in obj){
+        NSNumber *n=[obj objectForKey:key];
+        if(![n isKindOfClass:NSNumber.class])return 0;
+        BOOL boolean=CFGetTypeID((__bridge CFTypeRef)n)==CFBooleanGetTypeID();
+        if([key isEqualToString:@"enabled"] && boolean){mask|=FNEnable;v.enabled=n.boolValue;}
+        else if(!boolean && fnPercent(n.doubleValue)){
+            if([key isEqualToString:@"material"]){mask|=FNMaterial;v.material=n.intValue;}
+            else if([key isEqualToString:@"selection"]){mask|=FNSelection;v.selection=n.intValue;}
+            else return 0;
+        }else return 0;
+    }
+    *patch=v;
+    return mask;
+}
+static NSString *const FNFormat2=@"fanqiefn.replica/v2";
+static NSString *const FNFormat3=@"fanqiefn.replica/v3";
+static NSString *const FNTop=@"nav.topHidden", *const FNBottom=@"nav.bottomHidden", *const FNStart=@"nav.start";
+static BOOL fnNavigationField(NSString *key){
+    return [key isEqual:FNTop] || [key isEqual:FNBottom] || [key isEqual:FNStart];
+}
+static NSDictionary *fnBase(void){
+    NSMutableDictionary *d=[fnFlagDefaults() mutableCopy];
+    [d addEntriesFromDictionary:fnDictionary(fnDefaults())];
+    d[FNTop]=@0; d[FNBottom]=@0; d[FNStart]=@0;
+    return d;
+}
+static NSDictionary *fnValidated(id values,BOOL legacy){
+    if(![values isKindOfClass:NSDictionary.class] || ![values count])return nil;
+    NSDictionary *defaults=fnFlagDefaults();
+    for(NSString *k in values){
+        if(![k isKindOfClass:NSString.class])return nil;
+        id n=[values objectForKey:k];
+        if(!legacy && fnNavigationField(k)){
+            if(![n isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)n)==CFBooleanGetTypeID() ||
+               !fnChoiceNumber([n doubleValue],[k isEqual:FNStart]?FNChoiceCount:FNAllHidden-1))return nil;
+        }else if(!legacy && defaults[k]){
+            if(![n isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)n)!=CFBooleanGetTypeID())return nil;
+        }else{
+            FNValues temp;
+            if(!fnDecode(@{k:n},&temp))return nil;
+        }
+    }
+    if(!fnValidChoices([values[FNTop] intValue],[values[FNBottom] intValue],[values[FNStart] intValue]))return nil;
+    return values;
+}
+static NSDictionary *fnCombined(NSDictionary *current,NSDictionary *patch,BOOL replace){
+    NSMutableDictionary *next=[fnBase() mutableCopy];
+    if(!replace && current)[next addEntriesFromDictionary:current];
+    if(patch && !fnValidated(patch,NO))return nil;
+    if(patch)[next addEntriesFromDictionary:patch];
+    if(!fnValidated(next,NO))return nil;
+    return [next copy];
+}
+static FNNavigationSettings fnNavigation(NSDictionary *state){
+    FNNavigationSettings saved={[state[FNTop] intValue],[state[FNBottom] intValue],[state[FNStart] intValue]};
+    return fnEffectiveNavigation(saved,[state[@"master"] boolValue]);
+}
+static FNValues fnGlass(NSDictionary *state){
+    return (FNValues){[state[@"enabled"] boolValue],[state[@"material"] intValue],[state[@"selection"] intValue]};
+}
+static BOOL fnOriginalFile(NSData *data){
+    return data.length>=4 && memcmp(data.bytes,"FQCF",4)==0;
+}
+static NSData *fnExport(NSDictionary *values){
+    if(!fnValidated(values,NO))return nil;
+    return [NSJSONSerialization dataWithJSONObject:@{@"format":FNFormat3,@"values":values}
+        options:NSJSONWritingPrettyPrinted|NSJSONWritingSortedKeys error:NULL];
+}
+static NSDictionary *fnParse(NSData *data){
+    if(!data.length || data.length>FNMaxBackup || fnOriginalFile(data))return nil;
+    NSDictionary *root=[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    if(![root isKindOfClass:NSDictionary.class] || root.count!=2)return nil;
+    BOOL legacy=[FNFormat isEqual:root[@"format"]];
+    BOOL v2=[FNFormat2 isEqual:root[@"format"]];
+    if(!legacy && !v2 && ![FNFormat3 isEqual:root[@"format"]])return nil;
+    if(v2 && [root[@"values"] isKindOfClass:NSDictionary.class]){
+        for(NSString *k in root[@"values"])if(fnNavigationField(k))return nil;
+    }
+    return fnValidated(root[@"values"],legacy);
+}

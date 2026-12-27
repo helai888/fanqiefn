@@ -11,6 +11,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: test.sh
+        run: sh test.sh
+
+      - name: test-store.sh
+        run: sh test-store.sh
+
+      - name: check-ios.sh
+        run: sh check-ios.sh
+
+      - name: Simulator bindings (best effort)
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          device="$(xcrun simctl list devices available | grep -E 'iPhone' | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')"
+          echo "device: $device"
+          xcrun simctl boot "$device" || true
+          xcrun simctl bootstatus "$device" -b
+          sh test-bindings-ios.sh
+
       - name: Checkout Theos
         uses: actions/checkout@v4
         with:
@@ -28,9 +47,6 @@ jobs:
           ln -sfn "$SDK_PATH" "$GITHUB_WORKSPACE/theos/sdks/iPhoneOS$SDK_VER.sdk"
           echo "SDK: $SDK_PATH ($SDK_VER)"
 
-      - name: check-ios.sh
-        run: sh check-ios.sh
-
       - name: Theos build
         run: |
           export THEOS="$GITHUB_WORKSPACE/theos"
@@ -45,6 +61,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: fanqiefn-dev13-dylib
+          name: fanqiefn-replica-settings6-dylib
           path: dist/
           if-no-files-found: error

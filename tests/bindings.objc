@@ -1,0 +1,77 @@
+// Standalone simulator regression executable. Import the production store once
+// so this fixture exercises fnCommit, not a copied implementation.
+#import "../Original/FNConfigFileOperation.m"
+#include <stdlib.h>
+#define CHECK(condition) do { if(!(condition)){ NSLog(@"FAIL line %d: %s",__LINE__,#condition); abort(); } } while(0)
+
+static void verifyBindings(void){
+    CHECK(NSThread.isMainThread);
+    CHECK(fnCommit(nil,nil,YES));
+    UIView *item=[UIView new],*top=[UIView new],*originallyHidden=[UIView new];
+    originallyHidden.hidden=YES;
+    CHECK(FNBindHiddenItem(item,@"hide.profileSearch"));
+    CHECK(FNBindHiddenItem(originallyHidden,@"hide.profileSearch"));
+    CHECK(FNBindTopItem(top,1));
+    CHECK(!FNBindTopItem(top,-1) && !FNBindTopItem(top,FNChoiceCount));
+    CHECK(!FNBindHiddenItem(item,@"opt.read") && !FNBindHiddenItem(item,@"hide.unknown"));
+    CHECK(!FNBindHiddenItem(nil,@"hide.profileSearch"));
+    CHECK(fnCommit(nil,@{@"hide.profileSearch":@YES,FNTop:@2,@"enabled":@YES,@"material":@37},NO));
+    CHECK(item.hidden && top.hidden && originallyHidden.hidden);
+    CHECK(FNReadSettings().enabled && FNReadSettings().material==37);
+    CHECK(fnCommit(nil,@{@"master":@NO},NO));
+    CHECK(!item.hidden && !top.hidden && originallyHidden.hidden);
+    CHECK(!FNReadSettings().enabled && FNReadSettings().material==37);
+    CHECK(fnCommit(nil,@{@"master":@YES},NO));
+    CHECK(item.hidden && top.hidden && FNReadSettings().enabled);
+    FNUnbindItem(item); FNUnbindItem(top); FNUnbindItem(originallyHidden);
+    CHECK(!item.hidden && !top.hidden && originallyHidden.hidden);
+    CHECK(fnCommit(nil,nil,YES));
+    __weak UIView *weakItem;
+    @autoreleasepool {UIView *temporary=[UIView new];weakItem=temporary;CHECK(FNBindTopItem(temporary,0));}
+    CHECK(!weakItem);
+
+    UITabBarController *tabs=[UITabBarController new];
+    UIViewController *profile=[UIViewController new],*drama=[UIViewController new],*store=[UIViewController new];
+    NSArray *baseline=@[profile,drama,store];
+    tabs.viewControllers=baseline;
+    CHECK(!FNBindBottomTabs(tabs,@[@4,@4,@0]));
+    CHECK(!FNBindBottomTabs(tabs,@[@YES,@1,@0]));
+    CHECK(FNBindBottomTabs(tabs,@[@4,@1,@0]));
+    CHECK(!FNApplyLaunchChoice(tabs));
+    tabs.selectedViewController=drama;
+    CHECK(fnCommit(nil,@{FNBottom:@2,FNStart:@1},NO));
+    CHECK(fnSameTabList(tabs.viewControllers,@[profile,store]));
+    CHECK(tabs.selectedViewController==profile); // Hidden active item falls back.
+    CHECK(FNApplyLaunchChoice(tabs) && tabs.selectedViewController==store);
+    CHECK(fnCommit(nil,@{FNStart:@5},NO));
+    CHECK(tabs.selectedViewController==store); // A preference edit is not a launch.
+    CHECK(FNApplyLaunchChoice(tabs) && tabs.selectedViewController==profile);
+    CHECK(!fnCommit(nil,@{FNBottom:@18},NO)); // Launch page stays visible.
+    CHECK(fnCommit(nil,@{@"master":@NO},NO));
+    CHECK(fnSameTabList(tabs.viewControllers,baseline));
+    CHECK(!FNApplyLaunchChoice(tabs));
+    CHECK(fnCommit(nil,@{@"master":@YES},NO));
+    CHECK(fnSameTabList(tabs.viewControllers,@[profile,store]));
+    FNUnbindBottomTabs(tabs);
+    CHECK(fnSameTabList(tabs.viewControllers,baseline));
+    CHECK(FNBindBottomTabs(tabs,@[@4,@1,@0]));
+    UIViewController *replacement=[UIViewController new];
+    tabs.viewControllers=@[replacement];
+    CHECK(fnCommit(nil,@{FNBottom:@0},NO));
+    CHECK(fnSameTabList(tabs.viewControllers,@[replacement]));
+    CHECK(!FNApplyLaunchChoice(tabs));
+    FNUnbindBottomTabs(tabs);
+    CHECK(fnSameTabList(tabs.viewControllers,@[replacement]));
+}
+int main(void){
+    @autoreleasepool {
+        NSUserDefaults *store=NSUserDefaults.standardUserDefaults;
+        id saved=[store objectForKey:FNStorageKey];
+        @try {verifyBindings();NSLog(@"bindings regression OK");}
+        @finally {
+            if(saved)[store setObject:saved forKey:FNStorageKey];
+            else [store removeObjectForKey:FNStorageKey];
+        }
+    }
+    return 0;
+}

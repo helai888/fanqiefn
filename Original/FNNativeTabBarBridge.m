@@ -1,7 +1,5 @@
-#import "FNIconHost.h"
 #import "FNNativeTabBarBridge.h"
 #import "NativeRules.h"
-#import "ConfirmRules.h"
 // types follows the order of the supplied native items, not the host view order.
 static NSInteger indexFor(FNNativeTabBarBridge *bridge,NSInteger type){
     NSArray *types=bridge.types;
@@ -31,8 +29,7 @@ static void restoreAppearance(FNNativeTabBarBridge *bridge,UIView *host){
     self.hostSelection=type;
     UITabBarItem *item=self.nativeBar.items[i];
     if(self.nativeBar.selectedItem!=item)self.nativeBar.selectedItem=item;
-    FNRenderIcons(self.nativeBar);
-    fnPublishIcon(host);
+    // The original bridge only synchronizes the selected native item.
 }
 - (void)tabBar:(UITabBar *)bar didSelectItem:(UITabBarItem *)item {
     id<FNTabHost> host=adapter(self);
@@ -41,25 +38,12 @@ static void restoreAppearance(FNNativeTabBarBridge *bridge,UIView *host){
     if(i>=self.types.count)return;
     NSInteger type=[self.types[i] integerValue];
     if(indexFor(self,type)!=(NSInteger)i)return;
-    __weak FNNativeTabBarBridge *weakBridge=self;
-    __weak UITabBar *weakBar=bar;
-    __weak id originalHost=host;
-    FNObserveSelection(bar,^{
-        FNNativeTabBarBridge *bridge=weakBridge;
-        if(!bridge || bridge.nativeBar!=weakBar || !originalHost || adapter(bridge)!=originalHost)return;
-        NSInteger actual=[adapter(bridge) fnSelectedType];
-        NSInteger selected=indexFor(bridge,actual);
-        BOOL matches=selected>=0 && bridge.nativeBar.selectedItem==bridge.nativeBar.items[selected];
-        if(fnNeedsSync(selected,actual,bridge.hostSelection,matches))
-            [bridge syncSelection];
-    });
     // Forward reselects too: the original button owns scroll-to-top/refresh.
     [host fnSelectType:type];
     if(self.nativeBar!=bar || adapter(self)!=host)return;
     [self syncSelection];
 }
 - (void)restoreHost:(UIView *)host {
-    FNEndObservation(self.nativeBar);
     if(!self.originalOpacities)return;
     restoreAppearance(self,host);
     self.originalOpacities=nil;self.originalBackdropVisibility=nil;self.originalBackground=nil;

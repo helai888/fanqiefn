@@ -1,0 +1,62 @@
+#import "../Original/ConfigStore.h"
+#include <assert.h>
+int main(void){
+    @autoreleasepool {
+        FNValues decoded;
+        for(int enabled=0;enabled<2;enabled++)for(int p=0;p<=100;p++){
+            FNValues input={enabled,p,100-p};
+            decoded=fnGlass(fnParse(fnExport(fnDictionary(input))));
+            assert(decoded.enabled==enabled && decoded.material==p && decoded.selection==100-p);
+        }
+        assert(fnDecode(@{@"selection":@0},&decoded)==FNSelection);
+        NSArray *invalid=@[@{},@{@"enabled":@1},@{@"material":@YES},@{@"selection":@101},
+            @{@"material":@1.5},@{@"enabled":@NO,@"unknown":@0},@{@"enabled":NSNull.null},@[]];
+        for(id obj in invalid)assert(!fnDecode(obj,&decoded));
+        assert(!fnParse([NSMutableData dataWithLength:FNMaxBackup+1]));
+        for(NSString *json in @[@"{",@"[]",@"{}",@"{\"format\":\"other\",\"values\":{\"enabled\":true}}"]) {
+            assert(!fnParse([json dataUsingEncoding:NSUTF8StringEncoding]));
+        }
+        NSDictionary *base=fnBase();
+        assert(base.count==48 && [fnParse(fnExport(base)) isEqual:base]);
+        NSData *sample=[NSData dataWithContentsOfFile:@"screenshot-settings.json"];
+        NSDictionary *patch=fnParse(sample);
+        assert(patch.count==43 && [fnParse(fnExport(patch)) isEqual:patch]);
+        NSDictionary *start=fnCombined(base,@{@"material":@42},NO);
+        assert([fnCombined(start,patch,NO)[@"material"] intValue]==42);
+        assert([fnCombined(start,patch,YES)[@"material"] intValue]==100);
+        assert(!fnValidated(@{@"master":@1},NO));
+        assert(!fnValidated(@{@"master":@YES},YES));
+        assert(!fnValidated(@{@"hide.unknown":@YES},NO));
+        NSData *old=[NSJSONSerialization dataWithJSONObject:@{@"format":FNFormat,@"values":@{@"selection":@3}} options:0 error:NULL];
+        assert([fnParse(old)[@"selection"] intValue]==3);
+        NSData *original=[@"FQCF" dataUsingEncoding:NSUTF8StringEncoding];
+        assert(fnOriginalFile(original) && !fnParse(original));
+        NSDictionary *nav=@{FNTop:@1,FNBottom:@4,FNStart:@2};
+        NSDictionary *edited=fnCombined(base,nav,NO);
+        assert(edited.count==48 && [fnParse(fnExport(edited)) isEqual:edited]);
+        assert(fnSameNavigation(fnNavigation(edited),(FNNavigationSettings){1,4,2}));
+        NSDictionary *off=fnCombined(edited,@{@"master":@NO},NO);
+        assert(fnSameNavigation(fnNavigation(off),(FNNavigationSettings){0,0,0}));
+        assert([fnCombined(off,@{@"master":@YES},NO) isEqual:edited]);
+        assert([off[FNBottom] intValue]==4 && [off[FNStart] intValue]==2);
+        assert([fnLaunchLabel(0) isEqualToString:@"跟随 App 设置"]);
+        assert([fnLaunchLabel(2) isEqualToString:fnBottomLabels()[1]]);
+        assert(fnTopLabels().count==FNChoiceCount && fnBottomLabels().count==FNChoiceCount);
+        assert(!fnValidated(@{FNBottom:@31},NO));
+        assert(!fnValidated(@{FNTop:@YES},NO));
+        assert(!fnValidated(@{FNStart:@1.5},NO));
+        assert(!fnValidated(@{FNBottom:@2,FNStart:@2},NO));
+        assert(!fnCombined(edited,@{FNBottom:@2},NO));
+        assert([fnCombined(edited,@{FNBottom:@2},YES)[FNStart] intValue]==0);
+        assert([fnCombined(edited,patch,NO)[FNStart] intValue]==2);
+        assert([fnCombined(edited,nil,YES) isEqual:base]);
+        NSData *wrongVersion=[NSJSONSerialization dataWithJSONObject:@{@"format":FNFormat2,@"values":nav} options:0 error:NULL];
+        assert(!fnParse(wrongVersion));
+        NSString *name=NSUUID.UUID.UUIDString;
+        NSUserDefaults *defaults=[[NSUserDefaults alloc] initWithSuiteName:name];
+        [defaults setObject:fnDictionary(fnDefaults()) forKey:FNStorageKey];
+        assert(fnDecode([defaults objectForKey:FNStorageKey],&decoded)==FNFull);
+        [defaults removePersistentDomainForName:name];
+    }
+    return 0;
+}

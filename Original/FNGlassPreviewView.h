@@ -5,3 +5,6 @@
 - (void)reloadMaterial;
 - (void)refresh;
 @end
+// Draft values live only as long as the preview, never in the preferences store.
+void FNPreviewSetDraft(FNGlassPreviewView *view,BOOL material,int value);
+int FNPreviewGetDraft(FNGlassPreviewView *view,BOOL material);

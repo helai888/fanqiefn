@@ -1,0 +1,102 @@
+#import <UIKit/UIKit.h>
+#import "../Original/FNSettings.h"
+#import "../Original/SettingsCatalog.h"
+
+@interface FNTabsDemoDelegate : UIResponder <UIApplicationDelegate>
+@property(nonatomic,strong) UIWindow *window;
+@property(nonatomic,strong) UITabBarController *tabs;
+@property(nonatomic,strong) UITabBarAppearance *original;
+@end
+
+static UILabel *sample(NSString *title){
+    UILabel *v=[UILabel new];v.text=title;v.numberOfLines=0;
+    v.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    v.adjustsFontForContentSizeCategory=YES;
+    v.textAlignment=NSTextAlignmentCenter;
+    v.backgroundColor=UIColor.secondarySystemGroupedBackgroundColor;
+    v.layer.cornerRadius=10;v.clipsToBounds=YES;
+    NSLayoutConstraint *height=[v.heightAnchor constraintGreaterThanOrEqualToConstant:46];
+    height.priority=999;height.active=YES;
+    return v;
+}
+static UIViewController *makePage(NSUInteger index,UITabBarController *host){
+    UIViewController *page=[UIViewController new];
+    page.title=fnBottomLabels()[index];
+    NSArray *symbols=@[@"book",@"play.rectangle",@"gift",@"books.vertical",@"person"];
+    page.tabBarItem=[[UITabBarItem alloc] initWithTitle:page.title image:[UIImage systemImageNamed:symbols[index]] tag:index];
+    page.view.backgroundColor=UIColor.systemGroupedBackgroundColor;
+    UIScrollView *scroll=[UIScrollView new];scroll.translatesAutoresizingMaskIntoConstraints=NO;
+    [page.view addSubview:scroll];
+    UIStackView *stack=[UIStackView new];stack.axis=UILayoutConstraintAxisVertical;
+    stack.spacing=12;stack.translatesAutoresizingMaskIntoConstraints=NO;
+    [scroll addSubview:stack];
+    UILayoutGuide *safe=page.view.safeAreaLayoutGuide,*content=scroll.contentLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [scroll.topAnchor constraintEqualToAnchor:safe.topAnchor],
+        [scroll.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
+        [scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
+        [scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
+        [stack.topAnchor constraintEqualToAnchor:content.topAnchor constant:16],
+        [stack.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-16],
+        [stack.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:16],
+        [stack.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-16],
+        [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-32]]];
+    [stack addArrangedSubview:sample([page.title stringByAppendingString:@" · 独立验收"])];
+    // Present settings from the tab container so filtering the active page does not remove its presenter.
+    [stack addArrangedSubview:FNSettingsEntry(host)];
+    if(index==0){
+        UIStackView *top=[UIStackView new];top.distribution=UIStackViewDistributionFillEqually;top.spacing=4;
+        for(NSInteger slot=0;slot<FNChoiceCount;slot++){
+            UILabel *label=sample(fnTopLabels()[slot]);
+            [top addArrangedSubview:label];FNBindTopItem(label,slot);
+        }
+        [stack addArrangedSubview:top];
+    }
+    NSArray *group=fnSections().firstObject;
+    for(NSArray *row in group[1]){
+        NSString *key=row[0],*title=row[1];if(!key.length)continue;
+        NSUInteger target=[key hasPrefix:@"hide.profile"]?4:[key hasPrefix:@"hide.shelf"]?3:
+            [key isEqual:@"hide.rewardWidget"]?2:[key isEqual:@"hide.theater"]?1:0;
+        if(target!=index)continue;
+        UILabel *v=sample([title substringFromIndex:2]);
+        [stack addArrangedSubview:v];FNBindHiddenItem(v,key);
+    }
+    return page;
+}
+@implementation FNTabsDemoDelegate
+- (void)refreshGlass:(NSNotification *)note {
+    FNValues v=FNReadSettings();
+    UITabBar *bar=self.tabs.tabBar;
+    UITabBarAppearance *style=[self.original copy];
+    if(v.enabled){
+        [style configureWithTransparentBackground];
+        style.backgroundEffect=v.material?[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial]:nil;
+        style.backgroundColor=[UIColor.systemBackgroundColor colorWithAlphaComponent:v.material/250.0];
+        style.selectionIndicatorTintColor=[UIColor.systemOrangeColor colorWithAlphaComponent:v.selection/100.0];
+    }
+    bar.standardAppearance=style;bar.scrollEdgeAppearance=style;
+    bar.tintColor=v.enabled?[UIColor.systemOrangeColor colorWithAlphaComponent:.45+.55*v.selection/100.0]:nil;
+}
+- (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
+    self.tabs=[UITabBarController new];
+    NSMutableArray *controllers=[NSMutableArray array];
+    for(NSUInteger i=0;i<FNChoiceCount;i++){
+        UIViewController *page=makePage(i,self.tabs);
+        [controllers addObject:page];
+    }
+    self.tabs.viewControllers=controllers;
+    if(!FNBindBottomTabs(self.tabs,@[@0,@1,@2,@3,@4]))return NO;
+    FNApplyLaunchChoice(self.tabs);
+    self.original=[self.tabs.tabBar.standardAppearance copy];
+    for(NSString *name in @[@"FNPurify.homeGlassMaterial.changed",@"FNPurify.homeGlassSelection.changed"])
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshGlass:) name:name object:nil];
+    [self refreshGlass:nil];
+    self.window=[[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    self.window.rootViewController=self.tabs;
+    [self.window makeKeyAndVisible];
+    return YES;
+}
+@end
+int main(int argc,char **argv){
+    @autoreleasepool {return UIApplicationMain(argc,argv,nil,NSStringFromClass(FNTabsDemoDelegate.class));}
+}

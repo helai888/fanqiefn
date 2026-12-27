@@ -1,7 +1,21 @@
 #import "FNGlassPreviewView.h"
 #import "PreviewLayout.h"
+#import "FNSettings.h"
+#import <objc/runtime.h>
 #import "FNLegacyGlassView.h"
 
+static char materialKey,selectionKey;
+void FNPreviewSetDraft(FNGlassPreviewView *view,BOOL material,int value){
+    if(!fnPercent(value))return;
+    objc_setAssociatedObject(view,material?&materialKey:&selectionKey,@(value),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [view refresh];
+}
+int FNPreviewGetDraft(FNGlassPreviewView *view,BOOL material){
+    NSNumber *value=objc_getAssociatedObject(view,material?&materialKey:&selectionKey);
+    if(value)return value.intValue;
+    FNValues v=FNReadSettings();
+    return material?v.material:v.selection;
+}
 static CGRect previewRect(FNCardFrame f){return CGRectMake(f.x,f.y,f.width,f.height);}
 
 @implementation FNGlassPreviewView {
@@ -64,13 +78,22 @@ static CGRect previewRect(FNCardFrame f){return CGRectMake(f.x,f.y,f.width,f.hei
     [self refresh];
 }
 - (void)refresh {
+    CGFloat material=FNPreviewGetDraft(self,YES);
+    CGFloat intensity=FNPreviewGetDraft(self,NO);
+    for(UIView *child in _plate.subviews){
+        if([child isKindOfClass:UIVisualEffectView.class]){
+            ((UIVisualEffectView *)child).effect=material>0?[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial]:nil;
+            child.backgroundColor=[UIColor.systemBackgroundColor colorWithAlphaComponent:material/250.0];
+        }
+    }
     BOOL modern=NO;
     if(@available(iOS 26.0,*))modern=YES;
     int i=0;
     for(UILabel *label in _tabs.arrangedSubviews){
         label.font=[UIFont systemFontOfSize:15];
-        label.textColor=i==1?UIColor.systemBlueColor:UIColor.labelColor;
-        CGFloat scale=fnPreviewScale(i,_showSelection,modern,100); // provisional intensity
+        label.textColor=i==1 && intensity>0?UIColor.systemBlueColor:UIColor.labelColor;
+        label.backgroundColor=i==1 && _showSelection?[UIColor.systemBlueColor colorWithAlphaComponent:intensity/600.0]:UIColor.clearColor;
+        CGFloat scale=fnPreviewScale(i,_showSelection,modern,intensity);
         label.transform=CGAffineTransformMakeScale(scale,scale);
         i++;
     }

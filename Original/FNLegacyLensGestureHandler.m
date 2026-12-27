@@ -1,20 +1,14 @@
-#import "FNIconHost.h"
 #import "FNLegacyLensGestureHandler.h"
 #import "LegacyLensRules.h"
 
-// A weak target breaks the display-link retention cycle.
-@interface FNLensClock : NSObject
-@property(nonatomic,weak) FNLegacyLensGestureHandler *owner;
-@property(nonatomic,copy) NSArray *buttons;
-@property(nonatomic,weak) UIView *plate;
+// The gesture handler owns the snapshot. A passive instance forwards display
+// ticks weakly; it never registers for notifications or owns gesture state.
+@interface FNLegacyLensGestureHandler ()
+@property(nonatomic,weak) FNLegacyLensGestureHandler *tickOwner;
+@property(nonatomic,copy) NSArray *snapshotButtons;
+@property(nonatomic,weak) UIView *snapshotPlate;
 @property(nonatomic) CGSize initialSize;
-@property(nonatomic) FNLensLayout layout;
-@end
-@implementation FNLensClock
-- (void)tick:(CADisplayLink *)link {
-    FNLegacyLensGestureHandler *owner=self.owner;
-    if(owner)[owner updateLensTint];else [link invalidate];
-}
+@property(nonatomic) FNLensLayout snapshotLayout;
 @end
 static UIView<FNLensHost> *hostFor(FNLegacyLensGestureHandler *handler){
     id host=handler.bar;
@@ -24,23 +18,8 @@ static UIView *rootFor(UIView<FNLensHost> *host){
     return [host respondsToSelector:@selector(fnLensContainer)]?[host fnLensContainer]:host;
 }
 static void commitButton(FNLegacyLensGestureHandler *owner,UIView<FNLensHost> *host,UIView *button){
-    __weak FNLegacyLensGestureHandler *weakOwner=owner;
-    __weak UIView<FNLensHost> *weakHost=host;
-    __block NSInteger lastType=0;
-    FNObserveSelection(host,^{
-        UIView<FNLensHost> *current=weakHost;
-        if(!current || hostFor(weakOwner)!=current)return;
-        FNRenderIcons(rootFor(current));
-        if([current conformsToProtocol:@protocol(FNIconHost)]){
-            NSInteger actual=[(id<FNIconHost>)current fnSelectedType];
-            if(actual!=lastType){lastType=actual;fnPublishIcon(current);}
-        }
-    });
+    if (!owner || !host || !button) return;
     [host fnLensSelect:button];
-    if(hostFor(owner)!=host)return;
-    if([host conformsToProtocol:@protocol(FNIconHost)])lastType=[(id<FNIconHost>)host fnSelectedType];
-    FNRenderIcons(rootFor(host));
-    fnPublishIcon(host);
 }
 static NSArray *visible(UIView<FNLensHost> *host){
     NSMutableArray *buttons=[NSMutableArray array];
@@ -50,11 +29,6 @@ static NSArray *visible(UIView<FNLensHost> *host){
     }
     return buttons;
 }
-// The overlay owns the gesture snapshot, not the host bar.
-@interface FNLensOverlay : UIView
-@property(nonatomic,strong) FNLensClock *clock;
-@end
-@implementation FNLensOverlay @end
 static BOOL ready(UIView<FNLensHost> *host){
     UIView *plate=[host fnLensPlate];
     return host.window && !host.hidden && plate.window==host.window && !plate.hidden &&
@@ -70,14 +44,24 @@ static FNLensLayout measure(NSArray *buttons,UIView *plate){
     }
     return layout;
 }
-static BOOL snapshotValid(FNLensClock *clock,UIView<FNLensHost> *host){
+static BOOL snapshotValid(FNLegacyLensGestureHandler *state,UIView<FNLensHost> *host){
     UIView *plate=[host fnLensPlate];
     CGSize size=plate.bounds.size;
-    return clock && fnLensSnapshotValid(clock.plate==plate,[clock.buttons isEqualToArray:visible(host)],
-        size.width,size.height,clock.initialSize.width,clock.initialSize.height) &&
-        fnLensSameLayout(clock.layout,measure(clock.buttons,plate));
+    return state.tintOverlay && fnLensSnapshotValid(state.snapshotPlate==plate,[state.snapshotButtons isEqualToArray:visible(host)],
+        size.width,size.height,state.initialSize.width,state.initialSize.height) &&
+        fnLensSameLayout(state.snapshotLayout,measure(state.snapshotButtons,plate));
 }
 @implementation FNLegacyLensGestureHandler
+- (instancetype)initForTicks:(FNLegacyLensGestureHandler *)owner {
+    self=[super init];
+    if(self)_tickOwner=owner;
+    return self;
+}
+- (void)tick:(CADisplayLink *)link {
+    FNLegacyLensGestureHandler *owner=_tickOwner;
+    if(owner)[owner updateLensTint];else [link invalidate];
+}
+
 - (instancetype)init {
     self=[super init];
     if(self)[NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resignActive:) name:UIApplicationWillResignActiveNotification object:nil];
@@ -101,9 +85,8 @@ static BOOL snapshotValid(FNLensClock *clock,UIView<FNLensHost> *host){
 - (NSInteger)visibleButtonCount {return (NSInteger)visible(hostFor(self)).count;}
 - (CGRect)slotFrameAtIndex:(NSInteger)i count:(NSInteger)n plate:(UIView *)plate {
     FNLensRect r=fnLensRect(plate.bounds.size.width,plate.bounds.size.height,n,i);
-    FNLensClock *clock=((FNLensOverlay *)_tintOverlay).clock;
-    if(clock && clock.plate==plate && clock.layout.count==n && i>=0 && i<n){
-        FGLensSlot measured=clock.layout.slots[i];
+    if(_tintOverlay && self.snapshotPlate==plate && self.snapshotLayout.count==n && i>=0 && i<n){
+        FGLensSlot measured=self.snapshotLayout.slots[i];
         r.x=measured.x;r.width=measured.width;
     }
     return CGRectMake(r.x,r.y,r.width,r.height);
@@ -124,11 +107,11 @@ static BOOL snapshotValid(FNLensClock *clock,UIView<FNLensHost> *host){
         label.layer.mask=original==NSNull.null?nil:original;
     }
     [_tintOverlay removeFromSuperview];
+    _snapshotButtons=nil;_snapshotPlate=nil;_snapshotLayout=(FNLensLayout){0};
     _tintOverlay=nil;_tintMask=nil;_tintSources=nil;_tintDeadline=0;
     _originalTitleMasks=nil;_titleCutoutMasks=nil;
 }
 - (void)cancelLensTint {
-    FNEndObservation(hostFor(self));
     [self stopLensTint];
     [hostFor(self) setNeedsLayout];
 }
@@ -137,18 +120,18 @@ static BOOL snapshotValid(FNLensClock *clock,UIView<FNLensHost> *host){
     UIView<FNLensHost> *host=hostFor(self);
     if(!ready(host))return;
     UIView *plate=[host fnLensPlate];
-    FNLensOverlay *overlay=[[FNLensOverlay alloc] initWithFrame:plate.bounds];
-    overlay.clock=[FNLensClock new];overlay.clock.owner=self;overlay.clock.plate=plate;
-    overlay.clock.buttons=visible(host);overlay.clock.initialSize=plate.bounds.size;
-    FNLensLayout layout=measure(overlay.clock.buttons,plate);
+    UIView *overlay=[[UIView alloc] initWithFrame:plate.bounds];
+    NSArray *buttons=visible(host);
+    FNLensLayout layout=measure(buttons,plate);
     if(!fnLensLayoutValid(&layout,plate.bounds.size.width))return;
-    overlay.clock.layout=layout;
+    self.snapshotPlate=plate;self.snapshotButtons=buttons;
+    self.initialSize=plate.bounds.size;self.snapshotLayout=layout;
     overlay.userInteractionEnabled=NO;overlay.accessibilityElementsHidden=YES;
     overlay.backgroundColor=[UIColor.systemBlueColor colorWithAlphaComponent:.12];
     _tintOverlay=overlay;_tintMask=[CAShapeLayer layer];_tintMask.fillColor=UIColor.whiteColor.CGColor;
     overlay.layer.mask=_tintMask;
     _tintSources=[NSMutableArray array];_originalTitleMasks=[NSMutableArray array];_titleCutoutMasks=[NSMutableArray array];
-    for(UIView *button in overlay.clock.buttons){
+    for(UIView *button in self.snapshotButtons){
         UILabel *source=[host fnLensTitle:button];
         if(!source || source.hidden || ![source isDescendantOfView:rootFor(host)])continue;
         UILabel *copy=[[UILabel alloc] initWithFrame:CGRectZero];
@@ -160,14 +143,15 @@ static BOOL snapshotValid(FNLensClock *clock,UIView<FNLensHost> *host){
         [_titleCutoutMasks addObject:cut];source.layer.mask=cut;
     }
     [plate addSubview:overlay];
-    _tintDisplayLink=[CADisplayLink displayLinkWithTarget:overlay.clock selector:@selector(tick:)];
+    FNLegacyLensGestureHandler *proxy=[[FNLegacyLensGestureHandler alloc] initForTicks:self];
+    _tintDisplayLink=[CADisplayLink displayLinkWithTarget:proxy selector:@selector(tick:)];
     [_tintDisplayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 - (void)updateLensTint {
-    FNLensOverlay *overlay=(id)_tintOverlay;
+    UIView *overlay=(id)_tintOverlay;
     if(!overlay)return;
     UIView<FNLensHost> *host=hostFor(self);
-    if(!ready(host) || !snapshotValid(overlay.clock,host) || fnLensExpired(CACurrentMediaTime(),_tintDeadline)){
+    if(!ready(host) || !snapshotValid(self,host) || fnLensExpired(CACurrentMediaTime(),_tintDeadline)){
         [self stopLensTint];return;
     }
     CGRect lens=_tintMask.frame;
@@ -191,10 +175,9 @@ static BOOL snapshotValid(FNLensClock *clock,UIView<FNLensHost> *host){
         [self cancelLensTint];return;
     }
     if(pan.state==UIGestureRecognizerStateBegan)[self beginLensTint];
-    FNLensClock *clock=((FNLensOverlay *)_tintOverlay).clock;
-    if(!snapshotValid(clock,host)){[self cancelLensTint];return;}
+    if(!snapshotValid(self,host)){[self cancelLensTint];return;}
     double x=[pan locationInView:plate].x-plate.bounds.origin.x,w=plate.bounds.size.width;
-    FNLensLayout layout=clock.layout;
+    FNLensLayout layout=self.snapshotLayout;
     NSInteger index=__builtin_isfinite(x)?fgMeasuredIndex(layout.slots,layout.count,x,-1):-1;
     if(index<0){[self cancelLensTint];return;}
     CGRect slot=[self slotFrameAtIndex:index count:n plate:plate];
@@ -205,7 +188,7 @@ static BOOL snapshotValid(FNLensClock *clock,UIView<FNLensHost> *host){
     [CATransaction commit];
     if(ended){
         _tintDeadline=fnLensDeadline(CACurrentMediaTime());
-        commitButton(self,host,clock.buttons[index]);
+        commitButton(self,host,self.snapshotButtons[index]);
         [host setNeedsLayout];
     }
     [self updateLensTint];
