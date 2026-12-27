@@ -11,6 +11,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Select Xcode 27
+        run: |
+          ls /Applications | grep -i xcode || true
+          for app in /Applications/Xcode_27.2.app /Applications/Xcode_27.1.app /Applications/Xcode_27.0.app /Applications/Xcode_27.app; do
+            if [ -d "$app" ]; then sudo xcode-select -s "$app/Contents/Developer"; break; fi
+          done
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
       - name: test.sh
         run: sh test.sh
 
