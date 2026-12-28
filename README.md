@@ -1,4 +1,10 @@
-# fanqiefn-replica · 第一阶段
+# fanqiefn-replica · settings7 玻璃三模式版
+
+「液态玻璃参数调节」可在图标＋文字、仅图标、仅文字之间切换；即时预览，点完成才记住选择。已绑定的标准底栏使用同一设置。详情见 [GlassArtwork.md](GlassArtwork.md)。继续保留原有设置、备份与本地文本导出。
+
+本版本从用户提供的 settings6-fix1 源码继续开发。变更、当前验证结果及真机步骤见 [settings7.md](settings7.md)。本地工具实际生成 UTF-8 TXT；备份恢复会核对预览时的配置。仍需有权限的宿主显式接入设置和导航接口，不会自动修改番茄小说。
+
+## 早期基线
 
 从 GlassIcons/Original 按 recovered/OriginalBaseline.md 独立复制。单一 fanqiefn 目标只编译清单中的 17 个类，滤镜沿用原版 Bundle ID。未包含原二进制、额外首页宿主、图标模块或发行资源。请勿与原版同名类混载。
 

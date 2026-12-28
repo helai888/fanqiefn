@@ -4,7 +4,7 @@
 #import <objc/runtime.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
-static char operationKey, pendingKey, exportKey, controlsKey;
+static char operationKey, pendingKey, reviewKey, exportKey, controlsKey;
 static void fnRefreshPage(UIViewController *page);
 static NSDictionary *fnCurrent(void){
     NSUserDefaults *store=NSUserDefaults.standardUserDefaults;
@@ -15,27 +15,35 @@ FNValues FNReadSettings(void){
     NSDictionary *state=fnCurrent();
     return fnEffectiveGlass(fnGlass(state),[state[@"master"] boolValue]);
 }
+FNGlassMode FNReadGlassMode(void){return fnGlassMode(fnCurrent());}
 NSString *const FNNavigationSettingsDidChange=@"fanqiefn.replica.navigation.changed";
 FNNavigationSettings FNReadNavigationSettings(void){return fnNavigation(fnCurrent());}
 #import "BottomTabBinding.h"
 #import "ItemBinding.h"
-static BOOL fnCommit(UIViewController *page,NSDictionary *patch,BOOL replace){
-    NSDictionary *before=fnCurrent(),*next=fnCombined(before,patch,replace);
-    if(!next)return NO;
+static void fnApplyConfig(UIViewController *page,NSDictionary *before,NSDictionary *next){
     FNValues old=fnGlass(before),v=fnGlass(next);
     [NSUserDefaults.standardUserDefaults setObject:next forKey:FNStorageKey];
+    BOOL masterChanged=![before[@"master"] isEqual:next[@"master"]];
+    BOOL previousGlass=old.enabled && [before[@"master"] boolValue];
+    BOOL newGlass=v.enabled && [next[@"master"] boolValue];
     FNNavigationSettings previousNav=fnNavigation(before),newNav=fnNavigation(next);
-    if(previousNav.bottomHidden!=newNav.bottomHidden)fnRefreshBottomTabs((unsigned)newNav.bottomHidden);
+    FNGlassMode mode=fnGlassMode(next);
+    if(previousNav.bottomHidden!=newNav.bottomHidden || previousGlass!=newGlass || (newGlass && fnGlassMode(before)!=mode))
+        fnRefreshBottomTabs((unsigned)newNav.bottomHidden,newGlass,mode);
     for(UIView *item in fnItems().allObjects)fnApplyItem(item,next);
     fnRefreshPage(page);
     NSNotificationCenter *center=NSNotificationCenter.defaultCenter;
-    BOOL masterChanged=![before[@"master"] isEqual:next[@"master"]];
     if(masterChanged || old.enabled!=v.enabled || old.material!=v.material)
         [center postNotificationName:@"FNPurify.homeGlassMaterial.changed" object:nil];
     if(masterChanged || old.enabled!=v.enabled || old.selection!=v.selection)
         [center postNotificationName:@"FNPurify.homeGlassSelection.changed" object:nil];
     if(!fnSameNavigation(previousNav,newNav))
         [center postNotificationName:FNNavigationSettingsDidChange object:nil];
+}
+static BOOL fnCommit(UIViewController *page,NSDictionary *patch,BOOL replace){
+    NSDictionary *before=fnCurrent(),*next=fnCombined(before,patch,replace);
+    if(!next)return NO;
+    fnApplyConfig(page,before,next);
     return YES;
 }
 static void fnCleanup(FNConfigFileOperation *op){
@@ -57,18 +65,21 @@ static NSString *fnHiddenSummary(NSArray<NSString *> *labels,int mask){
     for(NSUInteger i=0;i<labels.count;i++)if(mask & (1u<<i))[hidden addObject:labels[i]];
     return hidden.count?[hidden componentsJoinedByString:@"、"]:@"无";
 }
-static NSString *fnRestoreSummary(NSString *mode,NSDictionary *result){
+static NSString *fnRestoreSummary(NSString *mode,NSDictionary *before,NSDictionary *result){
     if(!result)return [mode stringByAppendingString:@"：启动页与隐藏项冲突"];
-    return [NSString stringWithFormat:@"%@：顶部隐藏 %@；底部隐藏 %@；启动页 %@%@",mode,
+    return [NSString stringWithFormat:@"%@（%lu 项变化）：顶部隐藏 %@；底部隐藏 %@；启动页 %@；底栏 %@%@",mode,
+        (unsigned long)fnChangedSettingsCount(before,result),
         fnHiddenSummary(fnTopLabels(),[result[FNTop] intValue]),
         fnHiddenSummary(fnBottomLabels(),[result[FNBottom] intValue]),
         fnLaunchLabel([result[FNStart] unsignedIntegerValue]),
+        fnGlassModeNames()[fnGlassMode(result)],
         [result[@"master"] boolValue]?@"":@"（总开关关闭，仅保存）"];
 }
 @implementation FNConfigFileOperation
 - (void)dealloc {fnCleanup(self);}
 - (void)finish {
     fnKeep(self,nil);
+    objc_setAssociatedObject(self,&reviewKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     fnCleanup(self);
     self.temporaryDirectory=nil;
     self.importing=NO;
@@ -91,12 +102,19 @@ static NSString *fnRestoreSummary(NSString *mode,NSDictionary *result){
     // Apply precisely the bytes reviewed in the confirmation dialog.
     NSArray *pending=objc_getAssociatedObject(self,&pendingKey);
     NSDictionary *patch=[pending.firstObject isEqual:url]?fnParse(pending.lastObject):nil;
+    NSDictionary *reviewed=objc_getAssociatedObject(self,&reviewKey),*current=fnCurrent();
     [self finish];
-    if(!patch){[self message:@"备份已失效，设置保持不变。"] ;return;}
-    if(!fnCommit(self.owner,patch,replace)){
+    if(!patch || !reviewed){[self message:@"备份已失效，设置保持不变。"];return;}
+    if(![current isEqualToDictionary:reviewed]){
+        [self message:@"设置在确认期间已变化。请重新选择备份并核对预览；本次未恢复。"];
+        return;
+    }
+    NSDictionary *next=fnReviewedRestore(current,reviewed,patch,replace);
+    if(!next){
         [self message:@"默认启动页与隐藏项冲突，已保留原配置。请先调整启动页。"];
         return;
     }
+    fnApplyConfig(self.owner,current,next);
     [self message:replace?@"已覆盖复刻版设置。":@"已合并复刻版设置。"];
 }
 - (void)offerRestore:(NSURL *)url {
@@ -110,10 +128,11 @@ static NSString *fnRestoreSummary(NSString *mode,NSDictionary *result){
     if(patch[@"material"])[lines addObject:[NSString stringWithFormat:@"材质：%@%%",patch[@"material"]]];
     if(patch[@"selection"])[lines addObject:[NSString stringWithFormat:@"选中效果：%@%%",patch[@"selection"]]];
     NSDictionary *current=fnCurrent();
+    objc_setAssociatedObject(self,&reviewKey,current,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSDictionary *merged=fnCombined(current,patch,NO),*replaced=fnCombined(current,patch,YES);
     [lines addObject:@"\n未列出的设置：合并时保留，覆盖时恢复默认值。"];
-    [lines addObject:fnRestoreSummary(@"合并后",merged)];
-    [lines addObject:fnRestoreSummary(@"覆盖后",replaced)];
+    [lines addObject:fnRestoreSummary(@"合并后",current,merged)];
+    [lines addObject:fnRestoreSummary(@"覆盖后",current,replaced)];
     UIAlertController *a=[UIAlertController alertControllerWithTitle:@"恢复配置" message:[lines componentsJoinedByString:@"\n"] preferredStyle:UIAlertControllerStyleAlert];
     UIAlertAction *mergeAction=[UIAlertAction actionWithTitle:@"合并" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x){[self restore:url replace:NO];}];
     mergeAction.enabled=merged!=nil;

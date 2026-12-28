@@ -4,6 +4,75 @@
 #include <stdlib.h>
 #define CHECK(condition) do { if(!(condition)){ NSLog(@"FAIL line %d: %s",__LINE__,#condition); abort(); } } while(0)
 
+static NSUInteger previewPartCount(UIView *view,BOOL glyph){
+    if(view.hidden)return 0;
+    BOOL match=glyph?([view.accessibilityIdentifier hasPrefix:@"glass.preview."] && [view isKindOfClass:UIImageView.class] && [(UIImageView *)view image]!=nil):
+        [view.accessibilityIdentifier isEqual:@"glass.preview.caption"];
+    NSUInteger count=match?1:0;
+    for(UIView *child in view.subviews)count+=previewPartCount(child,glyph);
+    return count;
+}
+static void verifyGlassArtwork(void){
+    CHECK(fnCommit(nil,nil,YES));
+    NSArray *names=@[@"book",@"play.rectangle",@"gift",@"books.vertical",@"person"];
+    for(NSInteger i=0;i<(NSInteger)names.count;i++){
+        CHECK([fnGlassSymbolForSlot(i) isEqual:names[i]]);
+        CHECK(fnGlassGlyph(names[i],NO,22).renderingMode==UIImageRenderingModeAlwaysTemplate);
+        CHECK(fnGlassGlyph(names[i],YES,22));
+    }
+    CHECK(!fnGlassSymbolForSlot(-1) && !fnGlassSymbolForSlot(5));
+    CHECK(fnGlassGlyph(@"not.a.real.symbol",YES,20));
+    FNGlassPreviewView *preview=[[FNGlassPreviewView alloc] initWithSelection:YES];
+    // Confirm the rendered foreground contains all three icons, not just its accessibility text.
+    CHECK(previewPartCount(preview,YES)==3 && previewPartCount(preview,NO)==3);
+    FNPreviewSetMode(preview,FNGlassIconOnly);
+    CHECK(previewPartCount(preview,YES)==3 && previewPartCount(preview,NO)==0);
+    FNPreviewSetMode(preview,FNGlassTextOnly);
+    CHECK(previewPartCount(preview,YES)==0 && previewPartCount(preview,NO)==3);
+    CHECK(FNReadGlassMode()==FNGlassTextAndIcon); // Draft does not persist.
+
+    UITabBarController *tabs=[UITabBarController new];
+    UIViewController *profile=[UIViewController new],*extra=[UIViewController new],*store=[UIViewController new];
+    profile.tabBarItem=[[UITabBarItem alloc] initWithTitle:@"我的" image:nil tag:0];
+    UIImage *original=[UIImage systemImageNamed:@"star"];
+    UIImage *selected=[UIImage systemImageNamed:@"star.fill"];
+    extra.tabBarItem=[[UITabBarItem alloc] initWithTitle:@"保留" image:original selectedImage:selected];
+    store.tabBarItem=[[UITabBarItem alloc] initWithTitle:@"书城" image:original selectedImage:selected];
+    original=store.tabBarItem.image;selected=store.tabBarItem.selectedImage;
+    UIImage *extraImage=extra.tabBarItem.image,*extraSelected=extra.tabBarItem.selectedImage;
+    tabs.viewControllers=@[profile,extra,store];
+    CHECK(FNBindBottomTabs(tabs,@[@4,@(-1),@0]));
+    CHECK(!profile.tabBarItem.image && store.tabBarItem.image==original);
+    CHECK(fnCommit(nil,@{@"enabled":@YES},NO));
+    CHECK(profile.tabBarItem.image && profile.tabBarItem.selectedImage);
+    CHECK(store.tabBarItem.image!=original && store.tabBarItem.selectedImage!=selected);
+    CHECK(extra.tabBarItem.image==extraImage && extra.tabBarItem.selectedImage==extraSelected);
+    CHECK([profile.tabBarItem.title isEqual:@"我的"]);
+    CHECK(fnCommit(nil,@{FNGlassModeKey:@(FNGlassIconOnly)},NO));
+    CHECK(!profile.tabBarItem.title.length && profile.tabBarItem.image && [profile.tabBarItem.accessibilityLabel isEqual:@"我的"]);
+    CHECK([extra.tabBarItem.title isEqual:@"保留"] && extra.tabBarItem.image==extraImage);
+    CHECK(fnCommit(nil,@{FNGlassModeKey:@(FNGlassTextOnly)},NO));
+    CHECK([profile.tabBarItem.title isEqual:@"我的"] && !profile.tabBarItem.image && !profile.tabBarItem.selectedImage);
+    CHECK([store.tabBarItem.title isEqual:@"书城"] && !store.tabBarItem.image && !store.tabBarItem.selectedImage);
+    CHECK(fnCommit(nil,@{FNGlassModeKey:@(FNGlassTextAndIcon)},NO));
+    CHECK(profile.tabBarItem.image && [profile.tabBarItem.title isEqual:@"我的"]);
+    CHECK(fnCommit(nil,@{FNBottom:@16},NO));
+    CHECK(fnSameTabList(tabs.viewControllers,@[extra,store]));
+    CHECK(fnCommit(nil,@{FNBottom:@0},NO));
+    CHECK(profile.tabBarItem.image);
+    CHECK(fnCommit(nil,@{@"enabled":@NO},NO));
+    CHECK(!profile.tabBarItem.image && store.tabBarItem.image==original && store.tabBarItem.selectedImage==selected);
+    CHECK(fnCommit(nil,@{@"enabled":@YES},NO));
+    CHECK(fnCommit(nil,@{@"master":@NO},NO));
+    CHECK(!profile.tabBarItem.image && store.tabBarItem.image==original && store.tabBarItem.selectedImage==selected);
+    CHECK(fnCommit(nil,@{@"master":@YES},NO));
+    CHECK(profile.tabBarItem.image);
+    CHECK(FNBindBottomTabs(tabs,@[@4,@(-1),@0]));
+    store.tabBarItem.image=[UIImage systemImageNamed:@"heart"];
+    UIImage *replacement=store.tabBarItem.image;
+    FNUnbindBottomTabs(tabs);
+    CHECK(!profile.tabBarItem.image && store.tabBarItem.image==replacement && store.tabBarItem.selectedImage==selected);
+}
 static void verifyBindings(void){
     CHECK(NSThread.isMainThread);
     CHECK(fnCommit(nil,nil,YES));
@@ -67,7 +136,7 @@ int main(void){
     @autoreleasepool {
         NSUserDefaults *store=NSUserDefaults.standardUserDefaults;
         id saved=[store objectForKey:FNStorageKey];
-        @try {verifyBindings();NSLog(@"bindings regression OK");}
+        @try {verifyBindings();verifyGlassArtwork();NSLog(@"bindings and glass artwork regression OK");}
         @finally {
             if(saved)[store setObject:saved forKey:FNStorageKey];
             else [store removeObjectForKey:FNStorageKey];

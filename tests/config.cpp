@@ -20,3 +20,8 @@ static_assert(fnPercent(100),"max");
 static_assert(!fnPercent(1.5),"fraction");
 static_assert(!fnPercent(-1),"negative");
 static_assert(!fnPercent(101),"overflow");
+static_assert(fnGlassModeValid(0) && fnGlassModeValid(1) && fnGlassModeValid(2),"three modes");
+static_assert(!fnGlassModeValid(-1) && !fnGlassModeValid(3) && !fnGlassModeValid(1.5),"reject invalid modes");
+static_assert(fnGlassShowsIcon(FNGlassTextAndIcon) && fnGlassShowsText(FNGlassTextAndIcon),"both");
+static_assert(fnGlassShowsIcon(FNGlassIconOnly) && !fnGlassShowsText(FNGlassIconOnly),"icon only");
+static_assert(!fnGlassShowsIcon(FNGlassTextOnly) && fnGlassShowsText(FNGlassTextOnly),"text only");

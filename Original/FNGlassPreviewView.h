@@ -1,5 +1,6 @@
 #pragma once
 #import <UIKit/UIKit.h>
+#import "ConfigRules.h"
 @interface FNGlassPreviewView : UIView
 - (instancetype)initWithSelection:(BOOL)selection;
 - (void)reloadMaterial;
@@ -8,3 +9,4 @@
 // Draft values live only as long as the preview, never in the preferences store.
 void FNPreviewSetDraft(FNGlassPreviewView *view,BOOL material,int value);
 int FNPreviewGetDraft(FNGlassPreviewView *view,BOOL material);
+void FNPreviewSetMode(FNGlassPreviewView *view,FNGlassMode mode);

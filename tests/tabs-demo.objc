@@ -22,8 +22,8 @@ static UILabel *sample(NSString *title){
 static UIViewController *makePage(NSUInteger index,UITabBarController *host){
     UIViewController *page=[UIViewController new];
     page.title=fnBottomLabels()[index];
-    NSArray *symbols=@[@"book",@"play.rectangle",@"gift",@"books.vertical",@"person"];
-    page.tabBarItem=[[UITabBarItem alloc] initWithTitle:page.title image:[UIImage systemImageNamed:symbols[index]] tag:index];
+    // Baseline deliberately starts text-only so toggling Glass visibly exercises image installation.
+    page.tabBarItem=[[UITabBarItem alloc] initWithTitle:page.title image:nil tag:index];
     page.view.backgroundColor=UIColor.systemGroupedBackgroundColor;
     UIScrollView *scroll=[UIScrollView new];scroll.translatesAutoresizingMaskIntoConstraints=NO;
     [page.view addSubview:scroll];

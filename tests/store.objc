@@ -1,7 +1,31 @@
 #import "../Original/ConfigStore.h"
+#import "../Original/LocalTextFile.h"
 #include <assert.h>
+static void testLocalText(void){
+    FNLocalTextStatus result;
+    assert(!fnLocalTextData(nil,&result) && result==FNLocalTextEmpty);
+    assert(!fnLocalTextData(@" \t\n",&result) && result==FNLocalTextEmpty);
+    NSString *sample=@" 第一章 🌿\n\n中文 / café\n";
+    NSData *encoded=fnLocalTextData(sample,&result);
+    assert(encoded && result==FNLocalTextOK);
+    assert([[[NSString alloc] initWithData:encoded encoding:NSUTF8StringEncoding] isEqual:sample]);
+    NSString *limit=[@"" stringByPaddingToLength:FNLocalTextByteLimit withString:@"a" startingAtIndex:0];
+    assert(fnLocalTextData(limit,&result).length==FNLocalTextByteLimit && result==FNLocalTextOK);
+    assert(!fnLocalTextData([limit stringByAppendingString:@"b"],&result) && result==FNLocalTextTooLarge);
+    NSString *multi=[@"" stringByPaddingToLength:FNLocalTextByteLimit/3+1 withString:@"中" startingAtIndex:0];
+    assert(!fnLocalTextData(multi,&result) && result==FNLocalTextTooLarge);
+    assert(!fnWriteLocalText(@"",&result) && result==FNLocalTextEmpty);
+    NSURL *first=fnWriteLocalText(sample,&result);
+    assert(first && result==FNLocalTextOK && [first.pathExtension isEqual:@"txt"]);
+    NSURL *second=fnWriteLocalText(@"different",&result);
+    assert(second && result==FNLocalTextOK && ![[first URLByDeletingLastPathComponent] isEqual:[second URLByDeletingLastPathComponent]]);
+    assert([[NSData dataWithContentsOfURL:first] isEqualToData:encoded]);
+    assert([NSFileManager.defaultManager removeItemAtURL:[first URLByDeletingLastPathComponent] error:NULL]);
+    assert([NSFileManager.defaultManager removeItemAtURL:[second URLByDeletingLastPathComponent] error:NULL]);
+}
 int main(void){
     @autoreleasepool {
+        testLocalText();
         FNValues decoded;
         for(int enabled=0;enabled<2;enabled++)for(int p=0;p<=100;p++){
             FNValues input={enabled,p,100-p};
@@ -17,7 +41,7 @@ int main(void){
             assert(!fnParse([json dataUsingEncoding:NSUTF8StringEncoding]));
         }
         NSDictionary *base=fnBase();
-        assert(base.count==48 && [fnParse(fnExport(base)) isEqual:base]);
+        assert(base.count==49 && [fnParse(fnExport(base)) isEqual:base]);
         NSData *sample=[NSData dataWithContentsOfFile:@"screenshot-settings.json"];
         NSDictionary *patch=fnParse(sample);
         assert(patch.count==43 && [fnParse(fnExport(patch)) isEqual:patch]);
@@ -33,7 +57,7 @@ int main(void){
         assert(fnOriginalFile(original) && !fnParse(original));
         NSDictionary *nav=@{FNTop:@1,FNBottom:@4,FNStart:@2};
         NSDictionary *edited=fnCombined(base,nav,NO);
-        assert(edited.count==48 && [fnParse(fnExport(edited)) isEqual:edited]);
+        assert(edited.count==49 && [fnParse(fnExport(edited)) isEqual:edited]);
         assert(fnSameNavigation(fnNavigation(edited),(FNNavigationSettings){1,4,2}));
         NSDictionary *off=fnCombined(edited,@{@"master":@NO},NO);
         assert(fnSameNavigation(fnNavigation(off),(FNNavigationSettings){0,0,0}));
@@ -50,8 +74,37 @@ int main(void){
         assert([fnCombined(edited,@{FNBottom:@2},YES)[FNStart] intValue]==0);
         assert([fnCombined(edited,patch,NO)[FNStart] intValue]==2);
         assert([fnCombined(edited,nil,YES) isEqual:base]);
+        // A reviewed preview must not silently change if preferences changed meanwhile.
+        NSDictionary *materialPatch=@{@"material":@75};
+        NSDictionary *reviewedMerge=fnReviewedRestore(edited,[edited mutableCopy],materialPatch,NO);
+        NSDictionary *reviewedReplace=fnReviewedRestore(edited,edited,materialPatch,YES);
+        assert([reviewedMerge[@"material"] intValue]==75 && [reviewedMerge[FNStart] intValue]==2);
+        assert([reviewedReplace[@"material"] intValue]==75 && [reviewedReplace[FNStart] intValue]==0);
+        assert(fnChangedSettingsCount(edited,reviewedMerge)==1 && fnChangedSettingsCount(edited,reviewedReplace)==4);
+        assert(fnChangedSettingsCount(edited,edited)==0);
+        assert(!fnReviewedRestore(off,edited,materialPatch,NO));
+        assert(!fnReviewedRestore(off,edited,materialPatch,YES));
+        assert(!fnReviewedRestore(edited,nil,materialPatch,NO));
+        assert(!fnReviewedRestore(edited,edited,nil,YES));
+        assert(!fnReviewedRestore(edited,edited,@{FNBottom:@2},NO));
+        assert(fnReviewedRestore(edited,edited,@{FNBottom:@2},YES));
         NSData *wrongVersion=[NSJSONSerialization dataWithJSONObject:@{@"format":FNFormat2,@"values":nav} options:0 error:NULL];
         assert(!fnParse(wrongVersion));
+        assert(fnGlassMode(base)==FNGlassTextAndIcon);
+        for(int mode=FNGlassTextAndIcon;mode<=FNGlassTextOnly;mode++){
+            NSDictionary *settings=fnCombined(base,@{FNGlassModeKey:@(mode)},NO);
+            assert(fnGlassMode(settings)==mode && [fnParse(fnExport(settings)) isEqual:settings]);
+        }
+        for(id invalid in @[@YES,@(-1),@3,@1.5,@"1",NSNull.null])
+            assert(!fnCombined(base,@{FNGlassModeKey:invalid},NO));
+        NSData *legacyV3=[NSJSONSerialization dataWithJSONObject:@{@"format":FNFormat3,@"values":nav} options:0 error:NULL];
+        NSDictionary *prior=fnParse(legacyV3);
+        assert([prior isEqual:nav]);
+        NSDictionary *custom=fnCombined(base,@{FNGlassModeKey:@(FNGlassIconOnly)},NO);
+        assert(fnGlassMode(fnCombined(custom,prior,NO))==FNGlassIconOnly);
+        assert(fnGlassMode(fnCombined(custom,prior,YES))==FNGlassTextAndIcon);
+        NSData *invalidV3=[NSJSONSerialization dataWithJSONObject:@{@"format":FNFormat3,@"values":@{FNGlassModeKey:@1}} options:0 error:NULL];
+        assert(!fnParse(invalidV3));
         NSString *name=NSUUID.UUID.UUIDString;
         NSUserDefaults *defaults=[[NSUserDefaults alloc] initWithSuiteName:name];
         [defaults setObject:fnDictionary(fnDefaults()) forKey:FNStorageKey];

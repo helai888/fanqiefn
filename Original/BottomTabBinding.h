@@ -1,5 +1,6 @@
 #pragma once
 #import "BottomTabRules.h"
+#import "GlassSymbols.h"
 // Included by FNConfigFileOperation.m. Bind only an explicitly supplied host.
 static char bottomBindingKey;
 static NSHashTable<UITabBarController *> *fnBoundBottomHosts(void){
@@ -13,15 +14,17 @@ static BOOL fnSameTabList(NSArray *a,NSArray *b){
     for(NSUInteger i=0;i<a.count;i++)if(a[i]!=b[i])return NO;
     return YES;
 }
-static void fnApplyBottomTabs(UITabBarController *host,unsigned hidden,BOOL detach){
+static void fnApplyBottomTabs(UITabBarController *host,unsigned hidden,BOOL glassEnabled,FNGlassMode mode,BOOL detach){
     NSMutableDictionary *state=objc_getAssociatedObject(host,&bottomBindingKey);
     if(!state)return;
     NSArray *baseline=state[@"baseline"],*last=state[@"last"],*slots=state[@"slots"];
     if(detach || !fnSameTabList(host.viewControllers,last)){
+        fnRestoreGlassImages(state);
         [fnBoundBottomHosts() removeObject:host];
         objc_setAssociatedObject(host,&bottomBindingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if(!detach || !fnSameTabList(host.viewControllers,last))return;
     }
+    if(!detach)fnApplyGlassImages(state,glassEnabled,mode);
     int mapping[16];
     for(NSUInteger i=0;i<slots.count;i++)mapping[i]=[slots[i] intValue];
     unsigned visible=fnBottomVisible(mapping,(unsigned)slots.count,hidden);
@@ -36,11 +39,11 @@ static void fnApplyBottomTabs(UITabBarController *host,unsigned hidden,BOOL deta
     if(host.selectedViewController!=desired)host.selectedViewController=desired;
 }
 void FNUnbindBottomTabs(UITabBarController *host){
-    if(host && NSThread.isMainThread)fnApplyBottomTabs(host,0,YES);
+    if(host && NSThread.isMainThread)fnApplyBottomTabs(host,0,NO,FNGlassTextAndIcon,YES);
 }
 BOOL FNBindBottomTabs(UITabBarController *host,NSArray<NSNumber *> *slots){
     if(!host || !NSThread.isMainThread)return NO;
-    NSDictionary *existing=objc_getAssociatedObject(host,&bottomBindingKey);
+    NSMutableDictionary *existing=objc_getAssociatedObject(host,&bottomBindingKey);
     NSArray *current=[host.viewControllers copy];
     BOOL owns=existing && fnSameTabList(current,existing[@"last"]);
     NSArray *baseline=owns?existing[@"baseline"]:current;
@@ -53,13 +56,15 @@ BOOL FNBindBottomTabs(UITabBarController *host,NSArray<NSNumber *> *slots){
         if(n>=0){unsigned bit=1u<<(int)n;if(seen&bit)return NO;seen|=bit;}
     }
     if(!seen)return NO;
+    if(existing)fnRestoreGlassImages(existing);
     objc_setAssociatedObject(host,&bottomBindingKey,[@{@"baseline":baseline,@"last":current,@"slots":[slots copy]} mutableCopy],OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [fnBoundBottomHosts() addObject:host];
-    fnApplyBottomTabs(host,(unsigned)FNReadNavigationSettings().bottomHidden,NO);
+    NSDictionary *config=fnCurrent();
+    fnApplyBottomTabs(host,(unsigned)fnNavigation(config).bottomHidden,fnGlass(config).enabled && [config[@"master"] boolValue],fnGlassMode(config),NO);
     return YES;
 }
-static void fnRefreshBottomTabs(unsigned hidden){
-    for(UITabBarController *host in fnBoundBottomHosts().allObjects)fnApplyBottomTabs(host,hidden,NO);
+static void fnRefreshBottomTabs(unsigned hidden,BOOL glassEnabled,FNGlassMode mode){
+    for(UITabBarController *host in fnBoundBottomHosts().allObjects)fnApplyBottomTabs(host,hidden,glassEnabled,mode,NO);
 }
 // Call once during launch, not when preferences change or the app resumes.
 BOOL FNApplyLaunchChoice(UITabBarController *host){

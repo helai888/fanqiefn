@@ -30,7 +30,10 @@ static unsigned fnDecode(id obj,FNValues *patch){
     return mask;
 }
 static NSString *const FNFormat2=@"fanqiefn.replica/v2";
-static NSString *const FNFormat3=@"fanqiefn.replica/v3";
+static NSString *const FNFormat3=@"fanqiefn.replica/v3", *const FNFormat4=@"fanqiefn.replica/v4";
+static NSString *const FNGlassModeKey=@"glass.displayMode";
+static FNGlassMode fnGlassMode(NSDictionary *state){return [state[FNGlassModeKey] intValue];}
+static NSArray<NSString *> *fnGlassModeNames(void){return @[@"图标＋文字",@"仅图标",@"仅文字"];}
 static NSString *const FNTop=@"nav.topHidden", *const FNBottom=@"nav.bottomHidden", *const FNStart=@"nav.start";
 static BOOL fnNavigationField(NSString *key){
     return [key isEqual:FNTop] || [key isEqual:FNBottom] || [key isEqual:FNStart];
@@ -39,6 +42,7 @@ static NSDictionary *fnBase(void){
     NSMutableDictionary *d=[fnFlagDefaults() mutableCopy];
     [d addEntriesFromDictionary:fnDictionary(fnDefaults())];
     d[FNTop]=@0; d[FNBottom]=@0; d[FNStart]=@0;
+    d[FNGlassModeKey]=@(FNGlassTextAndIcon);
     return d;
 }
 static NSDictionary *fnValidated(id values,BOOL legacy){
@@ -47,7 +51,10 @@ static NSDictionary *fnValidated(id values,BOOL legacy){
     for(NSString *k in values){
         if(![k isKindOfClass:NSString.class])return nil;
         id n=[values objectForKey:k];
-        if(!legacy && fnNavigationField(k)){
+        if(!legacy && [k isEqual:FNGlassModeKey]){
+            if(![n isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)n)==CFBooleanGetTypeID() ||
+               !fnGlassModeValid([n doubleValue]))return nil;
+        }else if(!legacy && fnNavigationField(k)){
             if(![n isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)n)==CFBooleanGetTypeID() ||
                !fnChoiceNumber([n doubleValue],[k isEqual:FNStart]?FNChoiceCount:FNAllHidden-1))return nil;
         }else if(!legacy && defaults[k]){
@@ -68,6 +75,16 @@ static NSDictionary *fnCombined(NSDictionary *current,NSDictionary *patch,BOOL r
     if(!fnValidated(next,NO))return nil;
     return [next copy];
 }
+static NSUInteger fnChangedSettingsCount(NSDictionary *before,NSDictionary *after){
+    NSUInteger count=0;
+    for(NSString *key in after)if(![before[key] isEqual:after[key]])count++;
+    return count;
+}
+// A restore confirmation applies only to the state and patch the user saw.
+static NSDictionary *fnReviewedRestore(NSDictionary *current,NSDictionary *reviewed,NSDictionary *patch,BOOL replace){
+    if(!patch || ![current isEqualToDictionary:reviewed])return nil;
+    return fnCombined(current,patch,replace);
+}
 static FNNavigationSettings fnNavigation(NSDictionary *state){
     FNNavigationSettings saved={[state[FNTop] intValue],[state[FNBottom] intValue],[state[FNStart] intValue]};
     return fnEffectiveNavigation(saved,[state[@"master"] boolValue]);
@@ -80,7 +97,7 @@ static BOOL fnOriginalFile(NSData *data){
 }
 static NSData *fnExport(NSDictionary *values){
     if(!fnValidated(values,NO))return nil;
-    return [NSJSONSerialization dataWithJSONObject:@{@"format":FNFormat3,@"values":values}
+    return [NSJSONSerialization dataWithJSONObject:@{@"format":FNFormat4,@"values":values}
         options:NSJSONWritingPrettyPrinted|NSJSONWritingSortedKeys error:NULL];
 }
 static NSDictionary *fnParse(NSData *data){
@@ -89,9 +106,12 @@ static NSDictionary *fnParse(NSData *data){
     if(![root isKindOfClass:NSDictionary.class] || root.count!=2)return nil;
     BOOL legacy=[FNFormat isEqual:root[@"format"]];
     BOOL v2=[FNFormat2 isEqual:root[@"format"]];
-    if(!legacy && !v2 && ![FNFormat3 isEqual:root[@"format"]])return nil;
-    if(v2 && [root[@"values"] isKindOfClass:NSDictionary.class]){
-        for(NSString *k in root[@"values"])if(fnNavigationField(k))return nil;
+    BOOL v4=[FNFormat4 isEqual:root[@"format"]];
+    if(!legacy && !v2 && !v4 && ![FNFormat3 isEqual:root[@"format"]])return nil;
+    id values=root[@"values"];
+    if([values isKindOfClass:NSDictionary.class]){
+        if(!v4 && [values objectForKey:FNGlassModeKey])return nil;
+        if(v2)for(NSString *k in values)if(fnNavigationField(k))return nil;
     }
-    return fnValidated(root[@"values"],legacy);
+    return fnValidated(values,legacy);
 }

@@ -1,8 +1,9 @@
 #pragma once
 #import "FNGlassPreviewView.h"
 #import "FNGlassSettingsCard.h"
+#import "LocalTextFile.h"
 // Included by FNConfigFileOperation.m. Use UIKit controllers, no extra runtime classes.
-static UIStackView *fnScreen(UIViewController *page,NSString *title){
+static UIStackView *fnScreenWithKeyboard(UIViewController *page,NSString *title,BOOL tracksKeyboard){
     page.title=title;
     page.view.backgroundColor=UIColor.systemGroupedBackgroundColor;
     UIScrollView *scroll=[UIScrollView new];
@@ -14,11 +15,12 @@ static UIStackView *fnScreen(UIViewController *page,NSString *title){
     stack.translatesAutoresizingMaskIntoConstraints=NO;
     [scroll addSubview:stack];
     UILayoutGuide *safe=page.view.safeAreaLayoutGuide,*content=scroll.contentLayoutGuide;
+    NSLayoutYAxisAnchor *bottom=tracksKeyboard?page.view.keyboardLayoutGuide.topAnchor:safe.bottomAnchor;
     [NSLayoutConstraint activateConstraints:@[
         [scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
         [scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
         [scroll.topAnchor constraintEqualToAnchor:safe.topAnchor],
-        [scroll.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
+        [scroll.bottomAnchor constraintEqualToAnchor:bottom],
         [stack.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:16],
         [stack.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-16],
         [stack.topAnchor constraintEqualToAnchor:content.topAnchor constant:18],
@@ -26,6 +28,9 @@ static UIStackView *fnScreen(UIViewController *page,NSString *title){
         [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-32]
     ]];
     return stack;
+}
+static UIStackView *fnScreen(UIViewController *page,NSString *title){
+    return fnScreenWithKeyboard(page,title,NO);
 }
 static UILabel *fnLabel(NSString *text,UIFontTextStyle style){
     UILabel *label=[UILabel new];
@@ -54,9 +59,11 @@ static void fnShow(UIViewController *host,UIViewController *next){
     if(!host || host.presentedViewController)return;
     if(host.navigationController){[host.navigationController pushViewController:next animated:YES];return;}
     __weak UIViewController *weakPage=next;
-    next.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone primaryAction:[UIAction actionWithHandler:^(UIAction *a){
-        [weakPage dismissViewControllerAnimated:YES completion:nil];
-    }]];
+    if(!next.navigationItem.rightBarButtonItem){
+        next.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone primaryAction:[UIAction actionWithHandler:^(UIAction *a){
+            [weakPage dismissViewControllerAnimated:YES completion:nil];
+        }]];
+    }
     [host presentViewController:[[UINavigationController alloc] initWithRootViewController:next] animated:YES completion:nil];
 }
 static FNGlassPreviewView *fnPreview(UIStackView *stack){
@@ -87,18 +94,33 @@ static void fnSlider(UIStackView *stack,NSString *title,int value,BOOL material,
 static UIViewController *fnParameters(UIViewController *main){
     UIViewController *page=[UIViewController new];
     UIStackView *stack=fnScreen(page,@"液态玻璃参数调节");
+    [stack addArrangedSubview:fnLabel(@"底栏显示方式",UIFontTextStyleBody)];
+    UISegmentedControl *modes=[[UISegmentedControl alloc] initWithItems:fnGlassModeNames()];
+    modes.accessibilityLabel=@"底栏显示方式";
+    modes.accessibilityIdentifier=@"glass.displayMode";
+    modes.selectedSegmentIndex=FNReadGlassMode();
+    [stack addArrangedSubview:modes];
     FNGlassPreviewView *view=fnPreview(stack);
+    FNPreviewSetMode(view,(FNGlassMode)modes.selectedSegmentIndex);
+    [modes addAction:[UIAction actionWithHandler:^(UIAction *action){
+        UISegmentedControl *sender=action.sender;
+        FNPreviewSetMode(view,(FNGlassMode)sender.selectedSegmentIndex);
+    }] forControlEvents:UIControlEventValueChanged];
     FNValues v=FNReadSettings();
     fnSlider(stack,@"玻璃材质",v.material,YES,view);
     fnSlider(stack,@"选中效果",v.selection,NO,view);
-    [stack addArrangedSubview:fnLabel(@"拖动滑块预览效果。点完成保存，直接返回放弃本次调整。",UIFontTextStyleFootnote)];
+    [stack addArrangedSubview:fnLabel(@"切换模式或拖动滑块可实时预览。点完成保存，直接返回放弃本次调整。",UIFontTextStyleFootnote)];
     __weak UIViewController *weakMain=main,*weakPage=page;
     page.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone primaryAction:[UIAction actionWithHandler:^(UIAction *a){
         FNValues next=FNReadSettings();
         next.material=FNPreviewGetDraft(view,YES);
         next.selection=FNPreviewGetDraft(view,NO);
-        fnCommit(weakMain,@{@"material":@(next.material),@"selection":@(next.selection)},NO);
-        [weakPage.navigationController popViewControllerAnimated:YES];
+        NSInteger mode=modes.selectedSegmentIndex;
+        if(!fnGlassModeValid(mode) || !fnCommit(weakMain,@{@"material":@(next.material),@"selection":@(next.selection),FNGlassModeKey:@(mode)},NO))return;
+        UIViewController *shown=weakPage;
+        if(shown.navigationController.viewControllers.firstObject==shown)
+            [shown dismissViewControllerAnimated:YES completion:nil];
+        else [shown.navigationController popViewControllerAnimated:YES];
     }]];
     return page;
 }
@@ -203,6 +225,63 @@ static void fnChoiceMessage(UIViewController *page,NSString *message){
     [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
     [page presentViewController:a animated:YES completion:nil];
 }
+static UIViewController *fnLocalTextExportPage(void){
+    UIViewController *page=[UIViewController new];
+    // Keep the scroll viewport clear of the keyboard so the export control remains reachable.
+    UIStackView *stack=fnScreenWithKeyboard(page,@"本地文本导出",YES);
+    UIScrollView *scroll=(UIScrollView *)stack.superview;
+    scroll.keyboardDismissMode=UIScrollViewKeyboardDismissModeInteractive;
+    [stack addArrangedSubview:fnLabel(@"输入或粘贴你有权使用的文本。仅导出当前输入的内容，不读取书架或阅读记录。UTF-8 TXT，上限 1 MiB。",UIFontTextStyleFootnote)];
+    UITextView *editor=[UITextView new];
+    editor.accessibilityLabel=@"待导出的文本";
+    editor.font=[UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    editor.adjustsFontForContentSizeCategory=YES;
+    editor.backgroundColor=UIColor.secondarySystemGroupedBackgroundColor;
+    editor.layer.cornerRadius=10;
+    editor.textContainerInset=UIEdgeInsetsMake(12,12,12,12);
+    [editor.heightAnchor constraintEqualToConstant:210].active=YES;
+    [stack addArrangedSubview:editor];
+    UILabel *statusLabel=fnLabel(@"",UIFontTextStyleFootnote);
+    __weak UIViewController *weakPage=page;
+    __weak UITextView *weakEditor=editor;
+    __block __weak UIButton *weakShareButton=nil;
+    UIButton *button=fnButton(@"生成并分享 TXT",@"square.and.arrow.up",^{
+        UIViewController *host=weakPage;
+        UITextView *input=weakEditor;
+        if(!host.viewIfLoaded.window || host.presentedViewController || !input)return;
+        [input resignFirstResponder];
+        FNLocalTextStatus status;
+        NSURL *file=fnWriteLocalText(input.text,&status);
+        if(!file){
+            switch(status){
+                case FNLocalTextEmpty: statusLabel.text=@"请输入非空文本。";break;
+                case FNLocalTextTooLarge: statusLabel.text=@"UTF-8 文本超过 1 MiB，请缩短后重试。";break;
+                case FNLocalTextEncoding: statusLabel.text=@"文本无法编码为 UTF-8。";break;
+                default: statusLabel.text=@"无法写入文件，请检查设备可用空间。";break;
+            }
+            UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification,statusLabel.text);
+            return;
+        }
+        NSURL *directory=[file URLByDeletingLastPathComponent];
+        UIActivityViewController *sheet=[[UIActivityViewController alloc] initWithActivityItems:@[file] applicationActivities:nil];
+        UIView *anchor=weakShareButton?:input;
+        sheet.popoverPresentationController.sourceView=anchor;
+        sheet.popoverPresentationController.sourceRect=anchor.bounds;
+        statusLabel.text=@"";
+        sheet.completionWithItemsHandler=^(UIActivityType type,BOOL completed,NSArray *items,NSError *error){
+            [NSFileManager.defaultManager removeItemAtURL:directory error:NULL];
+            dispatch_async(dispatch_get_main_queue(),^{
+                statusLabel.text=error?@"分享未完成，可重试。":completed?@"已将文件交给所选应用。":@"已取消分享。";
+                if(statusLabel.window)UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification,statusLabel.text);
+            });
+        };
+        [host presentViewController:sheet animated:YES completion:nil];
+    });
+    weakShareButton=button;
+    [stack addArrangedSubview:button];
+    [stack addArrangedSubview:statusLabel];
+    return page;
+}
 static UIViewController *fnNavigationPage(UIViewController *main,NSString *title,NSString *key){
     UIViewController *page=[UIViewController new];
     __weak UIViewController *weakPage=page,*weakMain=main;
@@ -285,7 +364,7 @@ UIViewController *FNMakeSettings(void){
     fnHeading(stack,@"通用设置");
     fnToggle(page,fnCard(stack),@"插件总开关",@"master");
     for(NSArray *section in fnSections())fnGroup(page,stack,section);
-    UILabel *note=fnLabel(@"以上广告跳过和自动化功能均为实验性功能，不承诺 100% 可用。请随缘使用，如失效请关闭，不接受该功能的更新 / 维护 / 修复 / 优化等要求。",UIFontTextStyleFootnote);
+    UILabel *note=fnLabel(@"优化与增强类中的开关仅记录本地偏好，未接入番茄小说。会员显示相关开关不会改变账号权益或内容访问权限。",UIFontTextStyleFootnote);
     UIStackView *footer=[[UIStackView alloc] initWithArrangedSubviews:@[note]];
     footer.layoutMarginsRelativeArrangement=YES;
     footer.layoutMargins=UIEdgeInsetsMake(0,20,8,20);
@@ -293,7 +372,7 @@ UIViewController *FNMakeSettings(void){
     fnHeading(stack,@"液态玻璃");
     UIStackView *glass=fnCard(stack);
     fnToggle(page,glass,@"启用液态玻璃",@"enabled");
-    fnLink(glass,@"液态玻璃参数调节",nil,^(UIImageView *arrow){fnShow(weakPage,fnParameters(weakPage));});
+    fnLink(glass,@"液态玻璃参数调节",@"显示方式与强度",^(UIImageView *arrow){fnShow(weakPage,fnParameters(weakPage));});
     fnHeading(stack,@"配置备份");
     UIStackView *backup=fnCard(stack);
     fnLink(backup,@"导出配置",@"保存复刻版 JSON",^(UIImageView *arrow){fnPick(weakPage,NO);});
@@ -304,7 +383,9 @@ UIViewController *FNMakeSettings(void){
         [a addAction:[UIAlertAction actionWithTitle:@"清除配置" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){fnCommit(weakPage,nil,YES);}]];
         [weakPage presentViewController:a animated:YES completion:nil];
     });
-    [stack addArrangedSubview:fnLabel(@"独立验收：导航、隐藏项和玻璃效果作用于样例界面。优化与增强类开关仅记录本地偏好。",UIFontTextStyleFootnote)];
+    fnHeading(stack,@"本地工具");
+    fnLink(fnCard(stack),@"本地文本导出",@"UTF-8 TXT",^(UIImageView *arrow){fnShow(weakPage,fnLocalTextExportPage());});
+    [stack addArrangedSubview:fnLabel(@"导航、隐藏项和玻璃效果可在独立样例中验收，尚未接入番茄小说。",UIFontTextStyleFootnote)];
     fnRefreshPage(page);
     return page;
 }
