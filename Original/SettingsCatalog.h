@@ -2,7 +2,7 @@
 #import <Foundation/Foundation.h>
 #import <dispatch/dispatch.h>
 // Replica keys, never a claim about the original preference names. Empty keys denote links.
-static NSArray *fnSections(void){
+static inline NSArray *fnSections(void){
     return @[
         @[@"隐藏类", @[
             @[@"",@"书城顶部导航隐藏"],
@@ -53,7 +53,7 @@ static NSArray *fnSections(void){
             @[@"extra.permission",@"通知权限伪装"]]]
     ];
 }
-static NSDictionary *fnFlagDefaults(void){
+static inline NSDictionary *fnFlagDefaults(void){
     static NSDictionary *flags;
     static dispatch_once_t once;
     dispatch_once(&once,^{
@@ -68,9 +68,9 @@ static NSDictionary *fnFlagDefaults(void){
 }
 
 // Provisional labels; bit positions and launch indices must remain stable for v3.
-static NSArray<NSString *> *fnTopLabels(void){return @[@"推荐",@"小说",@"听书",@"短剧",@"漫画"];}
-static NSArray<NSString *> *fnBottomLabels(void){return @[@"书城",@"短剧",@"福利",@"书架",@"我的"];}
-static NSString *fnLaunchLabel(NSUInteger idx){
+static inline NSArray<NSString *> *fnTopLabels(void){return @[@"推荐",@"小说",@"听书",@"短剧",@"漫画"];}
+static inline NSArray<NSString *> *fnBottomLabels(void){return @[@"书城",@"短剧",@"福利",@"书架",@"我的"];}
+static inline NSString *fnLaunchLabel(NSUInteger idx){
     NSArray *labels=fnBottomLabels();
     return idx && idx<=labels.count?labels[idx-1]:@"跟随 App 设置";
 }
