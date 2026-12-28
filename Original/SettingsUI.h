@@ -91,14 +91,16 @@ static void fnSlider(UIStackView *stack,NSString *title,int value,BOOL material,
     [card.heightAnchor constraintEqualToConstant:[card arrangeWidth:300 apply:NO]].active=YES;
     [stack addArrangedSubview:card];
 }
+static void fnChoiceMessage(UIViewController *page,NSString *message);
 static UIViewController *fnParameters(UIViewController *main){
+    NSDictionary *initial=fnFreshSettings();
     UIViewController *page=[UIViewController new];
     UIStackView *stack=fnScreen(page,@"液态玻璃参数调节");
     [stack addArrangedSubview:fnLabel(@"底栏显示方式",UIFontTextStyleBody)];
     UISegmentedControl *modes=[[UISegmentedControl alloc] initWithItems:fnGlassModeNames()];
     modes.accessibilityLabel=@"底栏显示方式";
     modes.accessibilityIdentifier=@"glass.displayMode";
-    modes.selectedSegmentIndex=FNReadGlassMode();
+    modes.selectedSegmentIndex=fnGlassMode(initial);
     [stack addArrangedSubview:modes];
     FNGlassPreviewView *view=fnPreview(stack);
     FNPreviewSetMode(view,(FNGlassMode)modes.selectedSegmentIndex);
@@ -106,18 +108,55 @@ static UIViewController *fnParameters(UIViewController *main){
         UISegmentedControl *sender=action.sender;
         FNPreviewSetMode(view,(FNGlassMode)sender.selectedSegmentIndex);
     }] forControlEvents:UIControlEventValueChanged];
-    FNValues v=FNReadSettings();
+    FNValues v=fnGlass(initial);
     fnSlider(stack,@"玻璃材质",v.material,YES,view);
     fnSlider(stack,@"选中效果",v.selection,NO,view);
-    [stack addArrangedSubview:fnLabel(@"切换模式或拖动滑块可实时预览。点完成保存，直接返回放弃本次调整。",UIFontTextStyleFootnote)];
+    NSMutableDictionary *style=[initial mutableCopy];
+    FNPreviewSetSizes(view,[style[@"glass.iconSize"] intValue],[style[@"glass.textSize"] intValue]);
+    for(NSString *key in @[@"glass.iconSize",@"glass.textSize",@"glass.floating",@"glass.haptics"]){
+        BOOL icon=[key isEqual:@"glass.iconSize"],size=icon || [key isEqual:@"glass.textSize"];
+        NSString *title=size?(icon?@"图标大小":@"文字大小"):([key isEqual:@"glass.floating"]?@"悬浮底栏":@"切换触觉反馈");
+        UILabel *label=fnLabel(title,UIFontTextStyleBody);
+        UIStackView *line=[[UIStackView alloc] initWithArrangedSubviews:@[label]];
+        line.alignment=UIStackViewAlignmentCenter;
+        if(size){
+            UIStepper *step=[UIStepper new];step.minimumValue=icon?16:9;step.maximumValue=icon?30:15;
+            step.value=[style[key] intValue];step.accessibilityLabel=title;
+            label.text=[NSString stringWithFormat:@"%@ · %@ pt",title,style[key]];
+            [step addAction:[UIAction actionWithHandler:^(UIAction *a){
+                UIStepper *sender=a.sender;style[key]=@((int)sender.value);
+                label.text=[NSString stringWithFormat:@"%@ · %@ pt",title,style[key]];
+                FNPreviewSetSizes(view,[style[@"glass.iconSize"] intValue],[style[@"glass.textSize"] intValue]);
+            }] forControlEvents:UIControlEventValueChanged];
+            [line addArrangedSubview:step];
+        }else{
+            UISwitch *toggle=[UISwitch new];toggle.on=[style[key] boolValue];toggle.accessibilityLabel=title;
+            [toggle addAction:[UIAction actionWithHandler:^(UIAction *a){
+                UISwitch *sender=a.sender;style[key]=sender.isOn?@YES:@NO;
+            }] forControlEvents:UIControlEventValueChanged];
+            [line addArrangedSubview:toggle];
+        }
+        [stack addArrangedSubview:line];
+    }
+    [stack addArrangedSubview:fnLabel(@"点按预览切换标签。悬浮和触觉需宿主支持。点完成保存，直接返回放弃调整。",UIFontTextStyleFootnote)];
     __weak UIViewController *weakMain=main,*weakPage=page;
     page.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone primaryAction:[UIAction actionWithHandler:^(UIAction *a){
-        FNValues next=FNReadSettings();
-        next.material=FNPreviewGetDraft(view,YES);
-        next.selection=FNPreviewGetDraft(view,NO);
-        NSInteger mode=modes.selectedSegmentIndex;
-        if(!fnGlassModeValid(mode) || !fnCommit(weakMain,@{@"material":@(next.material),@"selection":@(next.selection),FNGlassModeKey:@(mode)},NO))return;
         UIViewController *shown=weakPage;
+        NSMutableDictionary *draft=[style mutableCopy];
+        draft[@"material"]=@(FNPreviewGetDraft(view,YES));
+        draft[@"selection"]=@(FNPreviewGetDraft(view,NO));
+        draft[FNGlassModeKey]=@(modes.selectedSegmentIndex);
+        NSDictionary *current=fnFreshSettings();
+        NSDictionary *patch=fnGlassDraftPatch(initial,current,draft);
+        if(!patch){
+            fnChoiceMessage(shown,@"你调整的参数已在其他页面更改。本次未保存，请返回后重新打开参数页核对。");
+            return;
+        }
+        if(patch.count){
+            NSDictionary *next=fnCombined(current,patch,NO);
+            if(!next){fnChoiceMessage(shown,@"参数无效，请检查显示方式和强度。");return;}
+            fnApplyConfig(weakMain,current,next);
+        }else fnRefreshPage(weakMain);
         if(shown.navigationController.viewControllers.firstObject==shown)
             [shown dismissViewControllerAnimated:YES completion:nil];
         else [shown.navigationController popViewControllerAnimated:YES];
@@ -288,7 +327,7 @@ static UIViewController *fnNavigationPage(UIViewController *main,NSString *title
     UIStackView *stack=fnScreen(page,title);
     [stack addArrangedSubview:fnLabel([key isEqual:FNBottom]?@"候选项为复刻版暂定值。已绑定的底栏即时更新；未绑定时仅保存设置。":@"顶部导航应用于已绑定项目；默认启动页在下次冷启动时生效。",UIFontTextStyleFootnote)];
     UIStackView *card=fnCard(stack);
-    NSDictionary *current=fnCurrent();
+    NSDictionary *current=fnFreshSettings();
     if([key isEqual:FNStart]){
         NSArray *labels=[@[@"跟随 App 设置"] arrayByAddingObjectsFromArray:fnBottomLabels()];
         for(NSUInteger i=0;i<labels.count;i++){
@@ -317,7 +356,7 @@ static UIViewController *fnNavigationPage(UIViewController *main,NSString *title
             [line addArrangedSubview:control];
             [control addAction:[UIAction actionWithHandler:^(UIAction *action){
                 UISwitch *sender=action.sender;
-                int before=[fnCurrent()[key] intValue];
+                int before=[fnFreshSettings()[key] intValue];
                 int next=sender.isOn?before|bit:before&~bit;
                 if(!fnCommit(weakMain,@{key:@(next)},NO)){
                     [sender setOn:(before&bit)!=0 animated:YES];
@@ -328,12 +367,79 @@ static UIViewController *fnNavigationPage(UIViewController *main,NSString *title
     }
     return page;
 }
-static void fnGroup(UIViewController *page,UIStackView *stack,NSArray *section){
+static void fnConfirmGroupReset(UIViewController *page,NSString *title,NSString *message,NSDictionary *patch){
+    if(!page || page.presentedViewController)return;
+    __weak UIViewController *weakPage=page;
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"重置" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){
+        UIViewController *host=weakPage;
+        if(host && !fnCommit(host,patch,NO))fnChoiceMessage(host,@"配置未通过校验，请检查当前设置。");
+    }]];
+    [page presentViewController:alert animated:YES completion:nil];
+}
+static void fnGlassPresets(UIViewController *page){
+    if(!page || page.presentedViewController)return;
+    __weak UIViewController *weakPage=page;
+    NSString *message=@"仅开启液态玻璃并调整显示方式、材质和选中强度，其他设置保持不变。";
+    if(![fnCurrent()[@"master"] boolValue])message=[message stringByAppendingString:@"总开关已关闭，开启后生效。"];
+    UIAlertController *alert=[UIAlertController alertControllerWithTitle:@"应用玻璃预设？" message:message preferredStyle:UIAlertControllerStyleAlert];
+    NSArray *presets=@[@[@"轻盈",@(FNGlassTextAndIcon),@40,@60],@[@"鲜明",@(FNGlassTextAndIcon),@100,@100],@[@"简洁",@(FNGlassIconOnly),@65,@85]];
+    for(NSArray *preset in presets){
+        NSString *name=[NSString stringWithFormat:@"%@ · %@ · %@%% / %@%%",preset[0],fnGlassModeNames()[[preset[1] unsignedIntegerValue]],preset[2],preset[3]];
+        NSDictionary *patch=@{@"enabled":@YES,FNGlassModeKey:preset[1],@"material":preset[2],@"selection":preset[3]};
+        [alert addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+            UIViewController *host=weakPage;
+            if(host && !fnCommit(host,patch,NO))fnChoiceMessage(host,@"无法应用玻璃预设。");
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [page presentViewController:alert animated:YES completion:nil];
+}
+// The search field owns the filters. Keep only weak references into the view hierarchy.
+typedef BOOL (^FNSettingsFilter)(NSString *);
+static FNSettingsFilter fnCardFilter(UIStackView *card,NSString *name,UIView *heading,UIStackView *disclosure){
+    __weak UIStackView *weakCard=card,*weakDisclosure=disclosure;
+    __weak UIView *weakHeading=heading;
+    __block BOOL searching=NO,collapsed=NO;
+    return ^BOOL(NSString *query){
+        UIStackView *group=weakCard,*header=weakDisclosure;
+        BOOL active=query.length>0,whole=active && [name localizedCaseInsensitiveContainsString:query];
+        if(!active && !searching)return !group.hidden;
+        if(header && active && !searching)collapsed=group.arrangedSubviews.lastObject.hidden;
+        searching=active;
+        header.userInteractionEnabled=!active;
+        header.arrangedSubviews.lastObject.alpha=active?0:1;
+        BOOL found=NO;
+        for(UIStackView *line in group.arrangedSubviews){
+            if(line==header)continue;
+            BOOL match=whole || (active && [line.accessibilityHint localizedCaseInsensitiveContainsString:query]);
+            if(active && !match)for(UIView *item in line.arrangedSubviews){
+                if([item isKindOfClass:UILabel.class] && [((UILabel *)item).text localizedCaseInsensitiveContainsString:query]){match=YES;break;}
+            }
+            BOOL hide=active?!match:(header && collapsed);
+            if(line.hidden!=hide)line.hidden=hide;
+            if(!line.hidden)found=YES;
+        }
+        group.hidden=weakHeading.hidden=active && !found;
+        return found;
+    };
+}
+static void fnToggleStatus(UIStackView *card,NSString *status){
+    UIStackView *line=(UIStackView *)card.arrangedSubviews.lastObject;
+    UILabel *badge=fnLabel(status,UIFontTextStyleCaption1);
+    [badge setContentCompressionResistancePriority:UILayoutPriorityDefaultHigh+1 forAxis:UILayoutConstraintAxisHorizontal];
+    [line insertArrangedSubview:badge atIndex:1];
+    line.arrangedSubviews.lastObject.accessibilityHint=status;
+}
+static FNSettingsFilter fnGroup(UIViewController *page,UIStackView *stack,NSArray *section){
     UIStackView *card=fnCard(stack);
     NSArray *rows=section[1];
     __weak UIViewController *weakPage=page;
     __weak UIStackView *weakCard=card;
-    fnLink(card,section[0],[NSString stringWithFormat:@"%lu 项",(unsigned long)rows.count],^(UIImageView *arrow){
+    NSDictionary *defaults=fnBase();
+    NSMutableDictionary *reset=[NSMutableDictionary dictionary];
+    UIStackView *header=fnLink(card,section[0],[NSString stringWithFormat:@"%lu 项",(unsigned long)rows.count],^(UIImageView *arrow){
         UIStackView *group=weakCard;
         BOOL expand=group.arrangedSubviews.lastObject.hidden;
         for(UIView *line in group.arrangedSubviews)if(line!=group.arrangedSubviews.firstObject)line.hidden=!expand;
@@ -341,10 +447,14 @@ static void fnGroup(UIViewController *page,UIStackView *stack,NSArray *section){
     });
     for(NSArray *row in rows){
         NSString *key=row[0],*title=row[1];
-        if(key.length)fnToggle(page,card,title,key);
-        else {
+        if(key.length){
+            reset[key]=defaults[key];
+            fnToggle(page,card,title,key);
+            fnToggleStatus(card,[key hasPrefix:@"hide."]?@"需绑定":@"仅保存");
+        }else {
             NSString *choice=[title isEqual:@"书城顶部导航隐藏"]?FNTop:[title isEqual:@"底部导航隐藏"]?FNBottom:FNStart;
-            UIStackView *line=fnLink(card,title,[choice isEqual:FNStart]?fnStartSummary(fnCurrent()):nil,^(UIImageView *arrow){
+            reset[choice]=defaults[choice];
+            UIStackView *line=fnLink(card,title,[choice isEqual:FNStart]?fnStartSummary(fnCurrent()):@"需绑定",^(UIImageView *arrow){
                 fnShow(weakPage,fnNavigationPage(weakPage,title,choice));
             });
             if([choice isEqual:FNStart]){
@@ -354,38 +464,86 @@ static void fnGroup(UIViewController *page,UIStackView *stack,NSArray *section){
         }
         card.arrangedSubviews.lastObject.hidden=YES;
     }
+    NSString *title=[@"重置" stringByAppendingString:section[0]];
+    NSString *detail=reset[FNTop]?@"关闭本组开关并显示全部顶部和底部导航项。":reset[FNStart]?@"关闭本组开关并将默认启动页恢复为跟随 App 设置。":@"关闭本组所有开关。";
+    fnLink(card,title,@"恢复本组默认值",^(UIImageView *arrow){
+        fnConfirmGroupReset(weakPage,title,detail,reset);
+    }).hidden=YES;
+    return fnCardFilter(card,section[0],nil,header);
 }
 UIViewController *FNMakeSettings(void){
     UIViewController *page=[UIViewController new];
     __weak UIViewController *weakPage=page;
     objc_setAssociatedObject(page,&controlsKey,[NSMutableDictionary dictionary],OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    UIStackView *stack=fnScreen(page,@"番茄净化");
+    UIStackView *stack=fnScreenWithKeyboard(page,@"番茄净化",YES);
+    ((UIScrollView *)stack.superview).keyboardDismissMode=UIScrollViewKeyboardDismissModeInteractive;
     stack.spacing=16;
+    UISearchTextField *search=[UISearchTextField new];
+    search.placeholder=@"搜索设置";
+    search.accessibilityLabel=search.placeholder;
+    search.clearButtonMode=UITextFieldViewModeWhileEditing;
+    search.returnKeyType=UIReturnKeyDone;
+    [stack addArrangedSubview:search];
+    UILabel *empty=fnLabel(@"没有匹配的设置，请换个关键词。",UIFontTextStyleBody);
+    [stack addArrangedSubview:empty];
+    empty.hidden=YES;
+    NSMutableArray<FNSettingsFilter> *filters=[NSMutableArray array];
     fnHeading(stack,@"通用设置");
-    fnToggle(page,fnCard(stack),@"插件总开关",@"master");
-    for(NSArray *section in fnSections())fnGroup(page,stack,section);
-    UILabel *note=fnLabel(@"优化与增强类中的开关仅记录本地偏好，未接入番茄小说。会员显示相关开关不会改变账号权益或内容访问权限。",UIFontTextStyleFootnote);
+    UIView *heading=stack.arrangedSubviews.lastObject;
+    UIStackView *general=fnCard(stack);
+    fnToggle(page,general,@"插件总开关",@"master");
+    [filters addObject:fnCardFilter(general,@"通用设置",heading,nil)];
+    for(NSArray *section in fnSections())[filters addObject:fnGroup(page,stack,section)];
+    UILabel *note=fnLabel(@"需绑定的功能仅对已接入的界面生效。默认启动页在绑定后下次冷启动时生效。仅保存的开关只记录本地偏好，不改变账号权益或内容访问权限。",UIFontTextStyleFootnote);
     UIStackView *footer=[[UIStackView alloc] initWithArrangedSubviews:@[note]];
     footer.layoutMarginsRelativeArrangement=YES;
     footer.layoutMargins=UIEdgeInsetsMake(0,20,8,20);
     [stack addArrangedSubview:footer];
     fnHeading(stack,@"液态玻璃");
+    heading=stack.arrangedSubviews.lastObject;
     UIStackView *glass=fnCard(stack);
     fnToggle(page,glass,@"启用液态玻璃",@"enabled");
-    fnLink(glass,@"液态玻璃参数调节",@"显示方式与强度",^(UIImageView *arrow){fnShow(weakPage,fnParameters(weakPage));});
+    fnToggleStatus(glass,@"需绑定");
+    UIStackView *parameters=fnLink(glass,@"液态玻璃参数调节",@"显示方式与强度",^(UIImageView *arrow){fnShow(weakPage,fnParameters(weakPage));});
+    parameters.accessibilityHint=@"底栏显示方式、玻璃材质、选中效果、图标大小、文字大小、触感反馈、悬浮";
+    fnLink(glass,@"配置预设",@"轻盈、鲜明、简洁",^(UIImageView *arrow){fnGlassPresets(weakPage);});
+    fnLink(glass,@"重置液态玻璃",@"恢复本组默认值",^(UIImageView *arrow){
+        NSDictionary *patch=@{@"enabled":@NO,@"material":@100,@"selection":@100,FNGlassModeKey:@(FNGlassTextAndIcon),
+            @"glass.iconSize":@22,@"glass.textSize":@11,@"glass.haptics":@NO,@"glass.floating":@NO};
+        fnConfirmGroupReset(weakPage,@"重置液态玻璃？",@"关闭玻璃、触感和悬浮，恢复图标＋文字、默认尺寸和两项 100% 强度。",patch);
+    });
+    [filters addObject:fnCardFilter(glass,@"液态玻璃",heading,nil)];
     fnHeading(stack,@"配置备份");
+    heading=stack.arrangedSubviews.lastObject;
     UIStackView *backup=fnCard(stack);
     fnLink(backup,@"导出配置",@"保存复刻版 JSON",^(UIImageView *arrow){fnPick(weakPage,NO);});
     fnLink(backup,@"导入配置",@"从复刻版 JSON 恢复",^(UIImageView *arrow){fnPick(weakPage,YES);});
+    fnLink(backup,@"回退备份",@"撤销上次导入",^(UIImageView *arrow){fnUndoRestore(weakPage);});
     fnLink(backup,@"清除配置",@"插件设置恢复默认值",^(UIImageView *arrow){
         UIAlertController *a=[UIAlertController alertControllerWithTitle:@"清除配置？" message:@"恢复复刻版初始值，仅保留总开关开启，两项强度恢复为 100%。" preferredStyle:UIAlertControllerStyleAlert];
         [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
         [a addAction:[UIAlertAction actionWithTitle:@"清除配置" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x){fnCommit(weakPage,nil,YES);}]];
         [weakPage presentViewController:a animated:YES completion:nil];
     });
+    [filters addObject:fnCardFilter(backup,@"配置备份",heading,nil)];
     fnHeading(stack,@"本地工具");
-    fnLink(fnCard(stack),@"本地文本导出",@"UTF-8 TXT",^(UIImageView *arrow){fnShow(weakPage,fnLocalTextExportPage());});
-    [stack addArrangedSubview:fnLabel(@"导航、隐藏项和玻璃效果可在独立样例中验收，尚未接入番茄小说。",UIFontTextStyleFootnote)];
+    heading=stack.arrangedSubviews.lastObject;
+    UIStackView *local=fnCard(stack);
+    fnLink(local,@"本地文本导出",@"UTF-8 TXT",^(UIImageView *arrow){fnShow(weakPage,fnLocalTextExportPage());});
+    [filters addObject:fnCardFilter(local,@"本地工具",heading,nil)];
+    UILabel *scope=fnLabel(@"导航、隐藏项和玻璃效果可在独立样例中验收，尚未接入番茄小说。",UIFontTextStyleFootnote);
+    [stack addArrangedSubview:scope];
+    [search addAction:[UIAction actionWithHandler:^(UIAction *action){
+        UISearchTextField *field=action.sender;
+        NSString *query=[field.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        BOOL found=NO;
+        for(FNSettingsFilter filter in filters)if(filter(query))found=YES;
+        empty.hidden=!query.length || found;
+        footer.hidden=scope.hidden=query.length>0;
+    }] forControlEvents:UIControlEventEditingChanged];
+    [search addAction:[UIAction actionWithHandler:^(UIAction *action){
+        [(UITextField *)action.sender resignFirstResponder];
+    }] forControlEvents:UIControlEventEditingDidEndOnExit];
     fnRefreshPage(page);
     return page;
 }

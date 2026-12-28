@@ -31,9 +31,14 @@
     _backdropMask.fillColor=UIColor.blackColor.CGColor;
     _backdrop.mask=_backdropMask;
     [self.layer insertSublayer:_backdrop atIndex:0];
-    // UIKit material stand-in until the original filter and fill are reproduced.
-    UIVisualEffectView *material=[[UIVisualEffectView alloc] initWithEffect:
-        [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial]];
+    UIVisualEffect *effect=nil;
+#if defined(__IPHONE_26_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 260000
+    if(@available(iOS 26.0,*)){
+        effect=[UIGlassEffect effectWithStyle:UIGlassEffectStyleRegular];
+    }
+#endif
+    if(!effect)effect=[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial];
+    UIVisualEffectView *material=[[UIVisualEffectView alloc] initWithEffect:effect];
     material.frame=self.bounds;
     material.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
     material.clipsToBounds=YES;

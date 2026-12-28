@@ -23,9 +23,69 @@ static void testLocalText(void){
     assert([NSFileManager.defaultManager removeItemAtURL:[first URLByDeletingLastPathComponent] error:NULL]);
     assert([NSFileManager.defaultManager removeItemAtURL:[second URLByDeletingLastPathComponent] error:NULL]);
 }
+static void testLocalRecoveryAndDrafts(void){
+    NSDictionary *base=fnBase();
+    assert([fnLocalSettings(nil) isEqual:base]);
+    assert([fnLocalSettings(@[]) isEqual:base]);
+    NSDictionary *bad=@{@"master":@NO,@"material":@35,@"selection":@YES,FNGlassModeKey:@3,
+        @"hide.storePost":@YES,@"unknown":@42,FNTop:@31,FNBottom:@2,FNStart:@2};
+    NSDictionary *recovered=fnLocalSettings(bad);
+    assert(![recovered[@"master"] boolValue] && [recovered[@"material"] intValue]==35);
+    assert([recovered[@"hide.storePost"] boolValue] && !recovered[@"unknown"]);
+    assert([recovered[@"selection"] intValue]==100 && fnGlassMode(recovered)==FNGlassTextAndIcon);
+    assert([recovered[FNTop] intValue]==0 && [recovered[FNBottom] intValue]==2 && [recovered[FNStart] intValue]==0);
+    NSDictionary *saved=fnCombined(recovered,@{@"enabled":@YES},NO);
+    assert([saved[@"material"] intValue]==35 && ![saved[@"master"] boolValue]);
+    assert([fnParse(fnExport(saved)) isEqual:saved]);
+    NSData *invalid=[NSJSONSerialization dataWithJSONObject:@{@"format":FNFormat4,@"values":bad} options:0 error:NULL];
+    assert(!fnParse(invalid) && !fnCombined(base,bad,NO));
+    NSDictionary *current=fnCombined(base,@{@"material":@35,@"selection":@80},NO);
+    NSDictionary *draft=fnCombined(base,@{FNGlassModeKey:@1},NO);
+    NSDictionary *patch=fnGlassDraftPatch(base,current,draft);
+    assert(patch.count==1 && [patch[FNGlassModeKey] intValue]==1);
+    NSDictionary *merged=fnCombined(current,patch,NO);
+    assert([merged[@"material"] intValue]==35 && [merged[@"selection"] intValue]==80);
+    assert(fnGlassMode(merged)==FNGlassIconOnly);
+    assert([fnGlassDraftPatch(base,current,base) isEqual:@{}]);
+    assert([fnGlassDraftPatch(base,current,current) isEqual:@{}]);
+    NSDictionary *conflicting=fnCombined(draft,@{@"material":@60},NO);
+    assert(!fnGlassDraftPatch(base,current,conflicting));
+    NSDictionary *otherMode=fnCombined(base,@{FNGlassModeKey:@2},NO);
+    assert(!fnGlassDraftPatch(base,otherMode,draft));
+    NSDictionary *partial=@{@"hide.storePost":@YES};
+    assert([fnCombined(current,partial,NO)[@"hide.storePost"] boolValue]);
+    assert([fnCombined(current,partial,NO)[@"material"] intValue]==35);
+    assert([fnCombined(current,partial,YES)[@"material"] intValue]==100);
+}
+static void testStyleBackup(void){
+    NSDictionary *base=fnBase();
+    NSDictionary *style=@{@"glass.iconSize":@30,@"glass.textSize":@15,@"glass.haptics":@YES,@"glass.floating":@YES};
+    NSDictionary *custom=fnCombined(base,style,NO);
+    NSData *data=fnExport(custom);
+    NSDictionary *root=[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    assert([root[@"format"] isEqual:FNFormat5] && [fnParse(data) isEqual:custom]);
+    assert([fnGlassDraftPatch(base,base,custom) isEqual:style]);
+    NSDictionary *small=fnCombined(base,@{@"glass.iconSize":@16,@"glass.textSize":@9},NO);
+    assert(small && !fnGlassDraftPatch(base,small,custom));
+    for(NSDictionary *bad in @[@{@"glass.iconSize":@15},@{@"glass.iconSize":@31},@{@"glass.textSize":@8},
+        @{@"glass.textSize":@16},@{@"glass.textSize":@10.5},@{@"glass.haptics":@1},@{@"glass.floating":@0}]){
+        assert(!fnCombined(base,bad,NO) && !fnExport(bad));
+    }
+    NSDictionary *old=@{FNGlassModeKey:@1};
+    NSData *v4=[NSJSONSerialization dataWithJSONObject:@{@"format":FNFormat4,@"values":old} options:0 error:NULL];
+    assert([fnParse(v4) isEqual:old]);
+    NSDictionary *merge=fnCombined(custom,fnParse(v4),NO),*replace=fnCombined(custom,fnParse(v4),YES);
+    for(NSString *key in style){
+        assert([merge[key] isEqual:style[key]] && [replace[key] isEqual:base[key]]);
+        NSData *invalid=[NSJSONSerialization dataWithJSONObject:@{@"format":FNFormat4,@"values":@{key:style[key]}} options:0 error:NULL];
+        assert(!fnParse(invalid));
+    }
+}
 int main(void){
+    @autoreleasepool { testStyleBackup(); }
     @autoreleasepool {
         testLocalText();
+        testLocalRecoveryAndDrafts();
         FNValues decoded;
         for(int enabled=0;enabled<2;enabled++)for(int p=0;p<=100;p++){
             FNValues input={enabled,p,100-p};
@@ -41,7 +101,7 @@ int main(void){
             assert(!fnParse([json dataUsingEncoding:NSUTF8StringEncoding]));
         }
         NSDictionary *base=fnBase();
-        assert(base.count==49 && [fnParse(fnExport(base)) isEqual:base]);
+        assert(base.count==53 && [fnParse(fnExport(base)) isEqual:base]);
         NSData *sample=[NSData dataWithContentsOfFile:@"screenshot-settings.json"];
         NSDictionary *patch=fnParse(sample);
         assert(patch.count==43 && [fnParse(fnExport(patch)) isEqual:patch]);
@@ -57,7 +117,7 @@ int main(void){
         assert(fnOriginalFile(original) && !fnParse(original));
         NSDictionary *nav=@{FNTop:@1,FNBottom:@4,FNStart:@2};
         NSDictionary *edited=fnCombined(base,nav,NO);
-        assert(edited.count==49 && [fnParse(fnExport(edited)) isEqual:edited]);
+        assert(edited.count==53 && [fnParse(fnExport(edited)) isEqual:edited]);
         assert(fnSameNavigation(fnNavigation(edited),(FNNavigationSettings){1,4,2}));
         NSDictionary *off=fnCombined(edited,@{@"master":@NO},NO);
         assert(fnSameNavigation(fnNavigation(off),(FNNavigationSettings){0,0,0}));

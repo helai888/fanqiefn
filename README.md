@@ -1,4 +1,13 @@
-# fanqiefn-replica · settings7 玻璃三模式版
+# fanqiefn · settings8-stable1 源码版
+
+## 本版验收
+
+- 预览包含五个可点击标签。图标可调 16–30 pt，文字可调 9–15 pt。默认 22 / 11 pt，悬浮与触觉默认关闭。宿主需按 [接入声明](Original/FNSettings.h) 放置并刷新背景，在用户切换标签时转发反馈。
+- JSON v5 全量共 53 项，支持复刻版 v1–v4 导入。用 v4 备份试验时，合并应保留上述四项，覆盖应恢复默认值。确认前可对照两种结果。旧版无法直接导入 v5，请保留升级前的备份。
+- 保存草稿、提交设置、导入确认及撤销前重新读取偏好。若其他页面改动同一参数且与草稿不一致，应阻止保存。不同字段应保留两边的修改。此检查不提供跨进程原子写入。
+- 本机可运行 `python3 check.py`、`python3 audit.py --check`、`python3 tests/catalog.py`。在 Mac 上运行 `sh test.sh`、`sh test-store.sh`、`sh check-ios.sh`，启动模拟器后运行 `sh test-bindings-ios.sh`。本次未编译或进行真机验收。
+
+## 历史说明 · settings7 及更早版本
 
 「液态玻璃参数调节」可在图标＋文字、仅图标、仅文字之间切换；即时预览，点完成才记住选择。已绑定的标准底栏使用同一设置。详情见 [GlassArtwork.md](GlassArtwork.md)。继续保留原有设置、备份与本地文本导出。
 

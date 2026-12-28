@@ -30,6 +30,20 @@ static inline UIImage *fnGlassGlyph(NSString *name,BOOL selected,CGFloat points)
 static inline void fnRestoreGlassImages(NSMutableDictionary *state){
     for(NSDictionary *record in state[@"glassItems"]){
         UITabBarItem *item=record[@"item"];
+        if(record[@"insets"] && UIEdgeInsetsEqualToEdgeInsets(item.imageInsets,[record[@"appliedInsets"] UIEdgeInsetsValue]))
+            item.imageInsets=[record[@"insets"] UIEdgeInsetsValue];
+        if(record[@"offset"] && UIOffsetEqualToOffset(item.titlePositionAdjustment,[record[@"appliedOffset"] UIOffsetValue]))
+            item.titlePositionAdjustment=[record[@"offset"] UIOffsetValue];
+        for(NSNumber *key in record[@"fonts"]){
+            UIControlState control=key.unsignedIntegerValue;
+            NSDictionary *attributes=[item titleTextAttributesForState:control];
+            NSArray *pair=record[@"fonts"][key];
+            if(![attributes[NSFontAttributeName] isEqual:pair[1]])continue;
+            NSMutableDictionary *restored=[attributes mutableCopy];
+            if(pair[0]==NSNull.null)[restored removeObjectForKey:NSFontAttributeName];
+            else restored[NSFontAttributeName]=pair[0];
+            [item setTitleTextAttributes:restored.count?restored:nil forState:control];
+        }
         if(record[@"appliedImage"] && ((id)item.image?:NSNull.null)==record[@"appliedImage"])
             item.image=record[@"image"]==NSNull.null?nil:record[@"image"];
         if(record[@"appliedSelected"] && ((id)item.selectedImage?:NSNull.null)==record[@"appliedSelected"])
@@ -42,9 +56,11 @@ static inline void fnRestoreGlassImages(NSMutableDictionary *state){
     [state removeObjectForKey:@"glassItems"];
     [state removeObjectForKey:@"glassMode"];
 }
-static inline void fnApplyGlassImages(NSMutableDictionary *state,BOOL enabled,FNGlassMode mode){
+static inline void fnApplyGlassImages(NSMutableDictionary *state,BOOL enabled,FNGlassMode mode,NSDictionary *settings){
     if(!enabled){fnRestoreGlassImages(state);return;}
-    if([state[@"glassMode"] isEqual:@(mode)])return;
+    CGFloat points=[settings[@"glass.iconSize"] doubleValue],text=[settings[@"glass.textSize"] doubleValue];
+    NSArray *signature=@[@(mode),@(points),@(text)];
+    if([state[@"glassMode"] isEqual:signature])return;
     fnRestoreGlassImages(state);
     NSArray<UIViewController *> *pages=state[@"baseline"];
     NSArray<NSNumber *> *slots=state[@"slots"];
@@ -62,8 +78,8 @@ static inline void fnApplyGlassImages(NSMutableDictionary *state,BOOL enabled,FN
         id candidate=items[i];
         if(candidate==NSNull.null || [uses countForObject:candidate]!=1)continue;
         UITabBarItem *item=candidate;
-        UIImage *normal=fnGlassShowsIcon(mode)?fnGlassGlyph(name,NO,22):nil;
-        UIImage *active=fnGlassShowsIcon(mode)?fnGlassGlyph(name,YES,22):nil;
+        UIImage *normal=fnGlassShowsIcon(mode)?fnGlassGlyph(name,NO,points):nil;
+        UIImage *active=fnGlassShowsIcon(mode)?fnGlassGlyph(name,YES,points):nil;
         if(fnGlassShowsIcon(mode) && (!normal || !active))continue;
         NSMutableDictionary *record=[@{@"item":item,@"image":(id)item.image?:NSNull.null,
             @"selected":(id)item.selectedImage?:NSNull.null} mutableCopy];
@@ -83,6 +99,27 @@ static inline void fnApplyGlassImages(NSMutableDictionary *state,BOOL enabled,FN
             item.title=fallbackTitle;
             record[@"appliedTitle"]=(id)item.title?:NSNull.null;
         }
+        if(mode==FNGlassIconOnly){
+            record[@"insets"]=[NSValue valueWithUIEdgeInsets:item.imageInsets];
+            item.imageInsets=UIEdgeInsetsMake(5,0,-5,0);
+            record[@"appliedInsets"]=[NSValue valueWithUIEdgeInsets:item.imageInsets];
+        }else{
+            if(mode==FNGlassTextOnly){
+                record[@"offset"]=[NSValue valueWithUIOffset:item.titlePositionAdjustment];
+                item.titlePositionAdjustment=UIOffsetMake(0,-10);
+                record[@"appliedOffset"]=[NSValue valueWithUIOffset:item.titlePositionAdjustment];
+            }
+            NSMutableDictionary *fonts=[NSMutableDictionary dictionary];
+            for(NSNumber *key in @[@(UIControlStateNormal),@(UIControlStateSelected)]){
+                UIControlState control=key.unsignedIntegerValue;
+                NSMutableDictionary *attrs=[[item titleTextAttributesForState:control] mutableCopy]?:[NSMutableDictionary dictionary];
+                UIFont *font=[UIFont systemFontOfSize:text weight:control==UIControlStateSelected?UIFontWeightSemibold:UIFontWeightRegular];
+                fonts[key]=@[attrs[NSFontAttributeName]?:NSNull.null,font];
+                attrs[NSFontAttributeName]=font;
+                [item setTitleTextAttributes:attrs forState:control];
+            }
+            record[@"fonts"]=fonts;
+        }
         item.image=normal;
         item.selectedImage=active;
         record[@"appliedImage"]=(id)item.image?:NSNull.null;
@@ -90,5 +127,5 @@ static inline void fnApplyGlassImages(NSMutableDictionary *state,BOOL enabled,FN
         [records addObject:record];
     }
     state[@"glassItems"]=records;
-    state[@"glassMode"]=@(mode);
+    state[@"glassMode"]=signature;
 }

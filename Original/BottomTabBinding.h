@@ -24,7 +24,7 @@ static void fnApplyBottomTabs(UITabBarController *host,unsigned hidden,BOOL glas
         objc_setAssociatedObject(host,&bottomBindingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if(!detach || !fnSameTabList(host.viewControllers,last))return;
     }
-    if(!detach)fnApplyGlassImages(state,glassEnabled,mode);
+    if(!detach)fnApplyGlassImages(state,glassEnabled,mode,fnCurrent());
     int mapping[16];
     for(NSUInteger i=0;i<slots.count;i++)mapping[i]=[slots[i] intValue];
     unsigned visible=fnBottomVisible(mapping,(unsigned)slots.count,hidden);

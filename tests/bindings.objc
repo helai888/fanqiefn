@@ -14,6 +14,14 @@ static NSUInteger previewPartCount(UIView *view,BOOL glyph){
 }
 static void verifyGlassArtwork(void){
     CHECK(fnCommit(nil,nil,YES));
+    // Simulate a write whose invalidation notification has not reached the main queue.
+    NSDictionary *prior=fnCurrent();
+    NSDictionary *external=fnCombined(prior,@{@"glass.textSize":@14},NO);
+    [NSUserDefaults.standardUserDefaults setObject:external forKey:FNStorageKey];
+    fnCachedSettings=prior;
+    CHECK(fnCommit(nil,@{@"material":@50},NO));
+    CHECK([fnCurrent()[@"glass.textSize"] intValue]==14);
+    CHECK(fnCommit(nil,nil,YES));
     NSArray *names=@[@"book",@"play.rectangle",@"gift",@"books.vertical",@"person"];
     for(NSInteger i=0;i<(NSInteger)names.count;i++){
         CHECK([fnGlassSymbolForSlot(i) isEqual:names[i]]);
@@ -23,12 +31,13 @@ static void verifyGlassArtwork(void){
     CHECK(!fnGlassSymbolForSlot(-1) && !fnGlassSymbolForSlot(5));
     CHECK(fnGlassGlyph(@"not.a.real.symbol",YES,20));
     FNGlassPreviewView *preview=[[FNGlassPreviewView alloc] initWithSelection:YES];
-    // Confirm the rendered foreground contains all three icons, not just its accessibility text.
-    CHECK(previewPartCount(preview,YES)==3 && previewPartCount(preview,NO)==3);
+    CHECK(names.count==fnBottomLabels().count);
+    FNPreviewSetSizes(preview,30,15);
+    CHECK(previewPartCount(preview,YES)==names.count && previewPartCount(preview,NO)==names.count);
     FNPreviewSetMode(preview,FNGlassIconOnly);
-    CHECK(previewPartCount(preview,YES)==3 && previewPartCount(preview,NO)==0);
+    CHECK(previewPartCount(preview,YES)==names.count && previewPartCount(preview,NO)==0);
     FNPreviewSetMode(preview,FNGlassTextOnly);
-    CHECK(previewPartCount(preview,YES)==0 && previewPartCount(preview,NO)==3);
+    CHECK(previewPartCount(preview,YES)==0 && previewPartCount(preview,NO)==names.count);
     CHECK(FNReadGlassMode()==FNGlassTextAndIcon); // Draft does not persist.
 
     UITabBarController *tabs=[UITabBarController new];

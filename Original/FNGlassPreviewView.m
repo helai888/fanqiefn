@@ -6,7 +6,13 @@
 #import "GlassSymbols.h"
 #import "SettingsCatalog.h"
 
-static char materialKey,selectionKey,displayKey;
+static char materialKey,selectionKey,displayKey,sizesKey;
+void FNPreviewSetSizes(FNGlassPreviewView *view,int icon,int text){
+    if(!view)return;
+    CGSize sizes=CGSizeMake(MAX(16,MIN(30,icon)),MAX(9,MIN(15,text)));
+    objc_setAssociatedObject(view,&sizesKey,[NSValue valueWithCGSize:sizes],OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [view refresh];
+}
 void FNPreviewSetMode(FNGlassPreviewView *view,FNGlassMode mode){
     if(!fnGlassModeValid(mode))return;
     objc_setAssociatedObject(view,&displayKey,@(mode),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -26,7 +32,12 @@ int FNPreviewGetDraft(FNGlassPreviewView *view,BOOL material){
 static CGRect previewRect(FNCardFrame f){return CGRectMake(f.x,f.y,f.width,f.height);}
 
 @implementation FNGlassPreviewView {
-    UIView *_plate;
+    FNLegacyGlassView *_plate;
+    UIVisualEffectView *_materialView;
+    UIVisualEffect *_materialEffect;
+    NSUInteger _selectedIndex;
+    NSArray<NSLayoutConstraint *> *_glyphHeights;
+    CGFloat _renderedIconSize,_requiredPlateHeight;
     UIStackView *_covers;
     UIStackView *_tabs;
     UIView *_selectionPlate;
@@ -41,8 +52,8 @@ static CGRect previewRect(FNCardFrame f){return CGRectMake(f.x,f.y,f.width,f.hei
     self.backgroundColor=UIColor.secondarySystemBackgroundColor;
     self.layer.cornerRadius=16;
     self.clipsToBounds=YES;
-    self.isAccessibilityElement=YES;
-    self.accessibilityLabel=@"液态玻璃预览";
+    self.isAccessibilityElement=NO;
+    _selectedIndex=3; // 书架
     // Sample strings only; the original labels are not yet verified.
     NSArray *titles=@[@"山海",@"星河",@"朝阳"];
     NSArray *colors=@[UIColor.systemIndigoColor,UIColor.systemTealColor,UIColor.systemOrangeColor];
@@ -57,38 +68,64 @@ static CGRect previewRect(FNCardFrame f){return CGRectMake(f.x,f.y,f.width,f.hei
         label.layer.cornerRadius=8;label.clipsToBounds=YES;
         [_covers addArrangedSubview:label];
     }
+    _covers.accessibilityElementsHidden=YES;
     [self addSubview:_covers];
-    FNLegacyGlassView *plate=[[FNLegacyGlassView alloc] initWithFrame:CGRectZero];
-    _plate=plate;_plate.userInteractionEnabled=NO;
+    _plate=[[FNLegacyGlassView alloc] initWithFrame:CGRectZero];
+    for(UIView *child in _plate.subviews){
+        if([child isKindOfClass:UIVisualEffectView.class]){
+            _materialView=(UIVisualEffectView *)child;
+            _materialEffect=_materialView.effect;
+            break;
+        }
+    }
     [self addSubview:_plate];
     _selectionPlate=[UIView new];
     _selectionPlate.userInteractionEnabled=NO;
-    [plate.contentView addSubview:_selectionPlate];
+    [_plate.contentView addSubview:_selectionPlate];
     _tabs=[[UIStackView alloc] initWithFrame:CGRectZero];
     _tabs.distribution=UIStackViewDistributionFillEqually;
     NSMutableArray<UIImageView *> *glyphs=[NSMutableArray array];
     NSMutableArray<UILabel *> *captions=[NSMutableArray array];
-    NSInteger slots[]={0,3,4};
+    NSMutableArray<NSLayoutConstraint *> *heights=[NSMutableArray array];
     NSArray<NSString *> *labels=fnBottomLabels();
-    for(NSUInteger i=0;i<sizeof(slots)/sizeof(slots[0]);i++){
-        BOOL selected=selection && i==1;
-        UIImageView *glyph=[[UIImageView alloc] initWithImage:fnGlassGlyph(fnGlassSymbolForSlot(slots[i]),selected,20)];
-        glyph.accessibilityIdentifier=[@"glass.preview." stringByAppendingString:fnGlassSymbolForSlot(slots[i])];
+    __weak FNGlassPreviewView *weakPreview=self;
+    for(NSUInteger i=0;i<labels.count;i++){
+        UIImageView *glyph=[UIImageView new];
+        glyph.accessibilityIdentifier=[@"glass.preview." stringByAppendingString:fnGlassSymbolForSlot(i)];
         glyph.translatesAutoresizingMaskIntoConstraints=NO;
         glyph.contentMode=UIViewContentModeScaleAspectFit;
-        NSLayoutConstraint *glyphHeight=[glyph.heightAnchor constraintEqualToConstant:21];
+        NSLayoutConstraint *glyphHeight=[glyph.heightAnchor constraintEqualToConstant:22];
         glyphHeight.priority=999; // Vertical stack can collapse hidden glyphs.
-        [NSLayoutConstraint activateConstraints:@[glyphHeight,[glyph.widthAnchor constraintEqualToConstant:26]]];
+        [heights addObject:glyphHeight];
+        [NSLayoutConstraint activateConstraints:@[glyphHeight,[glyph.widthAnchor constraintEqualToAnchor:glyph.heightAnchor multiplier:1.2]]];
         UILabel *label=[UILabel new];
         label.accessibilityIdentifier=@"glass.preview.caption";
-        label.text=labels[slots[i]];label.textAlignment=NSTextAlignmentCenter;
-        label.font=[UIFont systemFontOfSize:11 weight:selected?UIFontWeightSemibold:UIFontWeightRegular];
+        label.text=labels[i];label.textAlignment=NSTextAlignmentCenter;
         UIStackView *content=[[UIStackView alloc] initWithArrangedSubviews:@[glyph,label]];
         content.axis=UILayoutConstraintAxisVertical;
         content.alignment=UIStackViewAlignmentCenter;
         content.spacing=2;
         content.translatesAutoresizingMaskIntoConstraints=NO;
-        UIView *slot=[UIView new];
+        content.userInteractionEnabled=NO;
+        UIButton *slot=[UIButton buttonWithType:UIButtonTypeCustom];
+        slot.accessibilityLabel=labels[i];
+        [slot addAction:[UIAction actionWithHandler:^(UIAction *action){
+            FNGlassPreviewView *preview=weakPreview;
+            if(!preview || (preview->_showSelection && preview->_selectedIndex==i))return;
+            preview->_showSelection=YES;
+            preview->_selectedIndex=i;
+            void (^update)(void)=^{
+                [preview refresh];
+                [preview layoutIfNeeded];
+            };
+            if(UIAccessibilityIsReduceMotionEnabled()){
+                [UIView performWithoutAnimation:update];
+            }else{
+                [UIView animateWithDuration:.32 delay:0 usingSpringWithDamping:.85 initialSpringVelocity:0
+                    options:UIViewAnimationOptionBeginFromCurrentState|UIViewAnimationOptionAllowUserInteraction
+                    animations:update completion:nil];
+            }
+        }] forControlEvents:UIControlEventTouchUpInside];
         [slot addSubview:content];
         [NSLayoutConstraint activateConstraints:@[[content.centerXAnchor constraintEqualToAnchor:slot.centerXAnchor],
             [content.centerYAnchor constraintEqualToAnchor:slot.centerYAnchor]]];
@@ -96,8 +133,8 @@ static CGRect previewRect(FNCardFrame f){return CGRectMake(f.x,f.y,f.width,f.hei
         [glyphs addObject:glyph];[captions addObject:label];
     }
     _glyphs=[glyphs copy];_captions=[captions copy];
-    [plate.contentView addSubview:_tabs];
-    self.accessibilityValue=selection?@"书城、书架（选中）、我的":@"书城、书架、我的";
+    _glyphHeights=[heights copy];
+    [_plate.contentView addSubview:_tabs];
     [self reloadMaterial];
     return self;
 }
@@ -107,19 +144,22 @@ static CGRect previewRect(FNCardFrame f){return CGRectMake(f.x,f.y,f.width,f.hei
     FNPreviewLayout layout;
     if(!fnPreviewLayout(self.bounds.size.width,self.bounds.size.height,&layout))return;
     _covers.frame=previewRect(layout.covers);
+    CGFloat extra=MAX(0,_requiredPlateHeight-layout.plate.height);
+    layout.plate.y-=extra;
+    layout.plate.height+=extra;
     _plate.frame=previewRect(layout.plate);
+    [_plate updateWithCornerRadius:layout.plate.height*.5];
     CGFloat inset=MIN(4,CGRectGetWidth(_plate.bounds)*.1);
-    CGRect tabs=CGRectInset(_plate.bounds,inset,0);
-    _tabs.frame=tabs;
-    CGFloat width=CGRectGetWidth(tabs)/MAX((NSUInteger)1,_glyphs.count);
-    _selectionPlate.frame=CGRectInset(CGRectMake(CGRectGetMinX(tabs)+width,CGRectGetMinY(tabs),width,CGRectGetHeight(tabs)),MIN(3,width*.1),4);
-    _selectionPlate.layer.cornerRadius=CGRectGetHeight(_selectionPlate.bounds)*.5;
+    _tabs.frame=CGRectInset(_plate.bounds,inset,0);
+    [_tabs layoutIfNeeded];
+    UIView *slot=_tabs.arrangedSubviews[_selectedIndex];
+    CGRect target=[_tabs convertRect:slot.frame toView:_plate.contentView];
+    _selectionPlate.frame=CGRectInset(target,MIN(3,CGRectGetWidth(target)*.1),4);
+    _selectionPlate.layer.cornerRadius=MIN(CGRectGetWidth(_selectionPlate.bounds),CGRectGetHeight(_selectionPlate.bounds))*.5;
     _selectionPlate.layer.cornerCurve=kCACornerCurveContinuous;
-    [(FNLegacyGlassView *)_plate updateWithCornerRadius:layout.plate.height*.5];
-    [self refresh];
 }
 - (void)reloadMaterial {
-    [(FNLegacyGlassView *)_plate updateWithCornerRadius:25];
+    [_plate updateWithCornerRadius:MAX(25,CGRectGetHeight(_plate.bounds)*.5)];
     [self refresh];
 }
 - (void)refresh {
@@ -127,29 +167,44 @@ static CGRect previewRect(FNCardFrame f){return CGRectMake(f.x,f.y,f.width,f.hei
     CGFloat intensity=FNPreviewGetDraft(self,NO);
     NSNumber *draftMode=objc_getAssociatedObject(self,&displayKey);
     FNGlassMode mode=draftMode?(FNGlassMode)draftMode.intValue:FNReadGlassMode();
-    for(UIView *child in _plate.subviews){
-        if([child isKindOfClass:UIVisualEffectView.class]){
-            ((UIVisualEffectView *)child).effect=material>0?[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial]:nil;
-            child.backgroundColor=[UIColor.systemBackgroundColor colorWithAlphaComponent:material/250.0];
-        }
-    }
+    if((_materialView.effect!=nil)!=(material>0))_materialView.effect=material>0?_materialEffect:nil;
+    _materialView.backgroundColor=[UIColor.systemBackgroundColor colorWithAlphaComponent:material/250.0];
     BOOL modern=NO;
-    if(@available(iOS 26.0,*))modern=YES;
+#if defined(__IPHONE_26_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 260000
+    if(@available(iOS 26.0,*))modern=[_materialEffect isKindOfClass:UIGlassEffect.class];
+#endif
+    NSValue *sizes=objc_getAssociatedObject(self,&sizesKey);
+    CGSize points=sizes?sizes.CGSizeValue:CGSizeMake(22,11);
+    BOOL showIcon=fnGlassShowsIcon(mode),showText=fnGlassShowsText(mode);
+    UIFont *regular=[UIFont systemFontOfSize:points.height weight:UIFontWeightRegular];
+    UIFont *bold=[UIFont systemFontOfSize:points.height weight:UIFontWeightSemibold];
+    _requiredPlateHeight=showIcon && showText?points.width+ceil(bold.lineHeight)+14:0;
     _selectionPlate.hidden=!_showSelection || intensity<=0;
     _selectionPlate.backgroundColor=[UIColor.systemBlueColor colorWithAlphaComponent:intensity/500.0];
     for(NSUInteger i=0;i<_glyphs.count;i++){
-        UIColor *ink=i==1 && _showSelection && intensity>0?UIColor.systemBlueColor:UIColor.labelColor;
-        BOOL showIcon=fnGlassShowsIcon(mode),showText=fnGlassShowsText(mode);
+        BOOL selected=_showSelection && i==_selectedIndex;
+        UIButton *slot=(UIButton *)_tabs.arrangedSubviews[i];
+        slot.selected=selected;
+        if(_renderedIconSize!=points.width){
+            NSString *symbol=fnGlassSymbolForSlot(i);
+            _glyphHeights[i].constant=points.width;
+            _glyphs[i].image=fnGlassGlyph(symbol,NO,points.width);
+            _glyphs[i].highlightedImage=fnGlassGlyph(symbol,YES,points.width);
+        }
+        _glyphs[i].highlighted=selected;
+        UIColor *ink=selected && intensity>0?UIColor.systemBlueColor:UIColor.labelColor;
         _glyphs[i].hidden=!showIcon;
         _captions[i].hidden=!showText;
         _glyphs[i].tintColor=ink;
         _captions[i].textColor=ink;
-        _captions[i].font=[UIFont systemFontOfSize:mode==FNGlassTextOnly?14:11
-            weight:i==1 && _showSelection?UIFontWeightSemibold:UIFontWeightRegular];
-        CGFloat scale=fnPreviewScale((int)i,_showSelection,modern,intensity);
+        _captions[i].font=selected?bold:regular;
+        // The legacy scale helper treats slot 1 as the active sample.
+        CGFloat scale=fnPreviewScale(1,selected,modern,intensity);
         _glyphs[i].transform=CGAffineTransformMakeScale(scale,scale);
         CGFloat textScale=mode==FNGlassTextOnly?scale:1;
         _captions[i].transform=CGAffineTransformMakeScale(textScale,textScale);
     }
+    _renderedIconSize=points.width;
+    [self setNeedsLayout];
 }
 @end

@@ -70,6 +70,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: fanqiefn-replica-settings7-fix1-dylib
+          name: fanqiefn-settings8-stable1-dylib
           path: dist/
           if-no-files-found: error

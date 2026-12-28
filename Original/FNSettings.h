@@ -8,6 +8,13 @@ UIButton *FNSettingsEntry(UIViewController *host);
 FNValues FNReadSettings(void);
 // Saved display mode, also available to previews while glass is disabled.
 FNGlassMode FNReadGlassMode(void);
+// Optional integration. The host owns a transparent tab bar and places this
+// noninteractive background behind it. Refresh on FNFloatingStyleDidChange.
+extern NSString *const FNFloatingStyleDidChange;
+UIView *FNMakeFloatingBackground(void);
+void FNRefreshFloatingBackground(UIView *background);
+// Forward user selections only, from the host's own delegate.
+void FNTabSelectionFeedback(UITabBarController *host);
 // Host-facing values. With the master switch off, all tabs are visible and
 // the app chooses the launch page. Stored choices remain intact.
 FNNavigationSettings FNReadNavigationSettings(void);
