@@ -48,7 +48,7 @@ jobs:
 
       - name: Prepare toolchain
         run: |
-          brew install ldid dpkg
+          brew install ldid dpkg || (sleep 20 && brew install ldid dpkg)
           ln -sf "$(command -v ldid)" "$GITHUB_WORKSPACE/theos/bin/ldid"
           SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
           SDK_VER="$(plutil -extract Version raw "$SDK_PATH/SDKSettings.plist")"
